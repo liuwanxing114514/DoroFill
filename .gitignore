@@ -1,0 +1,33 @@
+# Local data, scraped assets, review sheets, and training material.
+data/
+docs/assets/
+
+# Generated model files and outputs.
+outputs/
+*.safetensors
+*.ckpt
+*.pt
+*.lora
+
+# Images and media should not be committed by default.
+*.webp
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.mp4
+*.zip
+
+# Python and local environment files.
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+
+# OS and editor noise.
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
