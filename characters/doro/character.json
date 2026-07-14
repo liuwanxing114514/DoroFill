@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "doro",
   "display_name": "Doro",
-  "description": "白色身体、粉色蓬松头发的呆萌小动物（非官方、非商业粉丝实验配置）",
+  "description": "",
   "preview": "preview.webp",
   "model": {
     "base_model": "cagliostrolab/animagine-xl-4.0",
