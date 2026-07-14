@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "id": "demo_pup",
+  "display_name": "Demo Pup",
+  "description": "测试角色：用于验证核心代码零角色硬编码（占位 LoRA，无真实权重）",
+  "preview": null,
+  "model": {
+    "base_model": "cagliostrolab/animagine-xl-4.0",
+    "lora_path": "placeholder.safetensors",
+    "lora_repo": null,
+    "lora_weight_name": null,
+    "trigger_token": "drx_demo_pup",
+    "default_weight": 0.8
+  },
+  "prompt": {
+    "template": "{trigger}, {base_prompt}, {user_prompt}, {emotion}, {action}",
+    "base_prompt": "a tiny round cartoon puppy with big eyes and a blue scarf",
+    "negative_prompt": "text, watermark, logo, realistic photo, extra limbs"
+  },
+  "presets": {
+    "emotions": {
+      "开心": "happy wagging expression",
+      "困倦": "sleepy droopy eyes"
+    },
+    "actions": {
+      "摇尾巴": "wagging its tail",
+      "追球": "chasing a ball"
+    }
+  },
+  "defaults": {
+    "width": 1024,
+    "height": 1024,
+    "steps": 24,
+    "guidance_scale": 6.0
+  },
+  "capabilities": {
+    "text_to_image": true,
+    "image_to_image": false,
+    "image_to_video": false
+  },
+  "backends": {
+    "local_comfyui": {
+      "workflow": "workflows/sdxl_lora.json",
+      "checkpoint_id": "animagine-xl-4",
+      "lora_asset_id": "demo-pup-lora-placeholder"
+    },
+    "cloud": {
+      "provider": null,
+      "model": null,
+      "lora_reference": null
+    }
+  }
+}

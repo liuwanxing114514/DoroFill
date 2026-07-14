@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "doro",
+  "display_name": "Doro",
+  "description": "白色身体、粉色蓬松头发的呆萌小动物（非官方、非商业粉丝实验配置）",
+  "preview": "preview.webp",
+  "model": {
+    "base_model": "cagliostrolab/animagine-xl-4.0",
+    "lora_path": "lora.safetensors",
+    "lora_repo": null,
+    "lora_weight_name": null,
+    "trigger_token": "drx_doro",
+    "default_weight": 0.85
+  },
+  "prompt": {
+    "template": "{trigger}, {base_prompt}, {user_prompt}, {emotion}, {action}",
+    "base_prompt": "a small white quadrupedal chibi creature with fluffy pink hair",
+    "negative_prompt": "text, watermark, logo, malformed body, extra limbs"
+  },
+  "presets": {
+    "emotions": {
+      "开心": "happy expression, cheerful",
+      "难过": "sad expression, crying",
+      "生气": "angry expression",
+      "无语": "speechless expression",
+      "害怕": "frightened expression"
+    },
+    "actions": {
+      "打滚": "rolling on the ground",
+      "吃饭": "eating food",
+      "上班": "working in an office",
+      "睡觉": "sleeping",
+      "跳舞": "dancing"
+    }
+  },
+  "defaults": {
+    "width": 1024,
+    "height": 1024,
+    "steps": 28,
+    "guidance_scale": 6.5
+  },
+  "capabilities": {
+    "text_to_image": true,
+    "image_to_image": false,
+    "image_to_video": false
+  },
+  "backends": {
+    "local_comfyui": {
+      "workflow": "workflows/sdxl_lora.json",
+      "checkpoint_id": "animagine-xl-4",
+      "lora_asset_id": "doro-lora-v1"
+    },
+    "cloud": {
+      "provider": null,
+      "model": null,
+      "lora_reference": null
+    }
+  }
+}

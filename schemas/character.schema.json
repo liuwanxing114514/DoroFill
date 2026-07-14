@@ -1,0 +1,335 @@
+{
+  "$defs": {
+    "BackendsConfig": {
+      "additionalProperties": false,
+      "description": "至少一个可用后端：本地工作流，或已配置的 cloud。",
+      "properties": {
+        "local_comfyui": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalComfyUIBackend"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "cloud": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudBackend"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "BackendsConfig",
+      "type": "object"
+    },
+    "CapabilitiesConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "text_to_image": {
+          "default": true,
+          "title": "Text To Image",
+          "type": "boolean"
+        },
+        "image_to_image": {
+          "default": false,
+          "title": "Image To Image",
+          "type": "boolean"
+        },
+        "image_to_video": {
+          "default": false,
+          "title": "Image To Video",
+          "type": "boolean"
+        }
+      },
+      "title": "CapabilitiesConfig",
+      "type": "object"
+    },
+    "CloudBackend": {
+      "additionalProperties": false,
+      "description": "云端/BYOK 映射。字段可为空占位，直至 M2.5 接入真实提供商。",
+      "properties": {
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "lora_reference": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lora Reference"
+        }
+      },
+      "title": "CloudBackend",
+      "type": "object"
+    },
+    "DefaultsConfig": {
+      "additionalProperties": false,
+      "description": "采样默认参数。",
+      "properties": {
+        "width": {
+          "default": 1024,
+          "title": "Width",
+          "type": "integer"
+        },
+        "height": {
+          "default": 1024,
+          "title": "Height",
+          "type": "integer"
+        },
+        "steps": {
+          "default": 28,
+          "title": "Steps",
+          "type": "integer"
+        },
+        "guidance_scale": {
+          "default": 6.5,
+          "title": "Guidance Scale",
+          "type": "number"
+        }
+      },
+      "title": "DefaultsConfig",
+      "type": "object"
+    },
+    "LocalComfyUIBackend": {
+      "additionalProperties": false,
+      "description": "本地 ComfyUI 映射：工作流与资产 ID，供后续 Router/ModelManager 使用。",
+      "properties": {
+        "workflow": {
+          "title": "Workflow",
+          "type": "string"
+        },
+        "checkpoint_id": {
+          "title": "Checkpoint Id",
+          "type": "string"
+        },
+        "lora_asset_id": {
+          "title": "Lora Asset Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workflow",
+        "checkpoint_id",
+        "lora_asset_id"
+      ],
+      "title": "LocalComfyUIBackend",
+      "type": "object"
+    },
+    "ModelConfig": {
+      "additionalProperties": false,
+      "description": "基础模型 + LoRA 绑定。路径/仓库声明在此，禁止散落在 UI。",
+      "properties": {
+        "base_model": {
+          "title": "Base Model",
+          "type": "string"
+        },
+        "lora_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lora Path"
+        },
+        "lora_repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lora Repo"
+        },
+        "lora_weight_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lora Weight Name"
+        },
+        "trigger_token": {
+          "title": "Trigger Token",
+          "type": "string"
+        },
+        "default_weight": {
+          "default": 0.85,
+          "title": "Default Weight",
+          "type": "number"
+        }
+      },
+      "required": [
+        "base_model",
+        "trigger_token"
+      ],
+      "title": "ModelConfig",
+      "type": "object"
+    },
+    "PresetsConfig": {
+      "additionalProperties": false,
+      "description": "情绪/动作预设：展示键（常为中文）→ 英文片段。",
+      "properties": {
+        "emotions": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Emotions",
+          "type": "object"
+        },
+        "actions": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Actions",
+          "type": "object"
+        }
+      },
+      "title": "PresetsConfig",
+      "type": "object"
+    },
+    "PromptConfig": {
+      "additionalProperties": false,
+      "description": "Prompt 模板与角色基础描述。",
+      "properties": {
+        "template": {
+          "title": "Template",
+          "type": "string"
+        },
+        "base_prompt": {
+          "title": "Base Prompt",
+          "type": "string"
+        },
+        "negative_prompt": {
+          "default": "",
+          "title": "Negative Prompt",
+          "type": "string"
+        }
+      },
+      "required": [
+        "template",
+        "base_prompt"
+      ],
+      "title": "PromptConfig",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "一份已通过校验的角色包（对应目录下的 character.json）。",
+  "properties": {
+    "schema_version": {
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "display_name": {
+      "title": "Display Name",
+      "type": "string"
+    },
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
+    "preview": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Preview"
+    },
+    "model": {
+      "$ref": "#/$defs/ModelConfig"
+    },
+    "prompt": {
+      "$ref": "#/$defs/PromptConfig"
+    },
+    "presets": {
+      "$ref": "#/$defs/PresetsConfig"
+    },
+    "defaults": {
+      "$ref": "#/$defs/DefaultsConfig"
+    },
+    "capabilities": {
+      "$ref": "#/$defs/CapabilitiesConfig"
+    },
+    "backends": {
+      "$ref": "#/$defs/BackendsConfig"
+    },
+    "package_dir": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Package Dir"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "display_name",
+    "model",
+    "prompt",
+    "capabilities",
+    "backends"
+  ],
+  "title": "DoroFillCharacterPackage",
+  "type": "object"
+}
