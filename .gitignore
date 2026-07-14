@@ -1,6 +1,7 @@
 # Local data, scraped assets, review sheets, and training material.
 data/
 docs/assets/
+DoroToolData/
 
 # Generated model files and outputs.
 outputs/

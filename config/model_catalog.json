@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "assets": [
+    {
+      "id": "animagine-xl-4",
+      "kind": "checkpoint",
+      "license": "openrail++",
+      "canonical_url": "https://huggingface.co/cagliostrolab/animagine-xl-4.0",
+      "required_space_bytes": 8000000000,
+      "sources": [
+        {
+          "adapter": "huggingface",
+          "endpoint": "https://huggingface.co",
+          "repo_id": "cagliostrolab/animagine-xl-4.0",
+          "revision": "REPLACE_WITH_PINNED_COMMIT",
+          "filename": "REPLACE_WITH_VERIFIED_FILENAME"
+        },
+        {
+          "adapter": "huggingface",
+          "endpoint": "https://hf-mirror.com",
+          "repo_id": "cagliostrolab/animagine-xl-4.0",
+          "revision": "REPLACE_WITH_PINNED_COMMIT",
+          "filename": "REPLACE_WITH_VERIFIED_FILENAME",
+          "allow_token": false
+        },
+        {
+          "adapter": "modelscope",
+          "model_id": "REPLACE_WITH_OWNED_MIRROR_ID",
+          "revision": "REPLACE_WITH_PINNED_REVISION",
+          "filename": "REPLACE_WITH_VERIFIED_FILENAME"
+        }
+      ],
+      "sha256": "REPLACE_WITH_VERIFIED_SHA256"
+    }
+  ]
+}

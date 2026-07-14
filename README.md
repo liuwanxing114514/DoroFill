@@ -38,7 +38,7 @@ python -m pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simp
 python -m pip config set global.trusted-host pypi.tuna.tsinghua.edu.cn
 ```
 
-说明：此处镜像仅用于 **pip 依赖安装**。基础模型 / LoRA 的多源下载（HF → HF-Mirror → ModelScope）属于 M2.5，不在本里程碑范围。
+说明：此处镜像仅用于 **pip 依赖安装**。基础模型 / LoRA 的多源下载见下方 **M2.5**。
 
 ## M0：角色插件骨架
 
@@ -97,10 +97,54 @@ python -m dorofill --comfy-url http://127.0.0.1:8188
 
 6. 顶部状态应为「本地 ComfyUI 已连接」且资产就绪；选择角色 → 填「正在____」或点情绪/动作 → 生成。无需 API Key。
 
+## M2.5：运行向导、BYOK 与模型管理
+
+- 运行模式：自动选择 / 本地生成 / 云 API（优先级：可用本地 → 已配置且支持当前角色的云 → 配置向导，不静默失败）。
+- 运行检测：GPU/显存提示、ComfyUI 地址、所需 checkpoint/LoRA/工作流；CPU 仍可做 Prompt（加字/导出占位说明）。
+- BYOK：Hugging Face Inference Providers（MVP 唯一云适配器）；Key 密码框、仅会话内存，可清除；不写文件/DB/日志。
+- 角色 `backends.cloud` 必须声明 `provider` + `model` + `lora_reference`；缺少 LoRA 引用时禁用云生成，不退化为无角色普通文生图。
+- 可信清单 `config/model_catalog.json`：未填完整 sha256/revision/filename 的资产不进「一键下载」；下载顺序 HF 官方 → HF-Mirror（不带 Token）→ ModelScope 独立适配器 → 手动导入；校验失败不进正式模型目录。
+
+### 无 Key / 无模型文件（可测）
+
+```bash
+# 强制 mock：不连 ComfyUI、不调云
+python -m dorofill --mock-force
+
+# 真实路由但预期失败并给出配置步骤（无 ComfyUI、无 Key）
+python -m dorofill
+# UI：点「检测运行环境」应看到配置指引；生成应失败并列出步骤，而非空白静默
+```
+
+查看清单占位（当前 Animagine 条目故意不完整，故一键下载列表为空）：
+
+```bash
+python -c "from pathlib import Path; from dorofill.model_manager import ModelCatalog; c=ModelCatalog.load(Path('config/model_catalog.json')); print('downloadable', len(c.downloadable()))"
+```
+
+### 有本地 ComfyUI
+
+同 M2；在 UI 选「自动选择」或「本地生成」，无需 Key。
+
+### 有 BYOK（Hugging Face）
+
+1. 在角色包 `character.json` 的 `backends.cloud` 填写：
+   - `"provider": "huggingface"`
+   - `"model": "<Inference Providers 可用模型 id>"`
+   - `"lora_reference": "<角色 LoRA 引用>"`（必填）
+2. 启动本地版：
+
+```bash
+python -m dorofill --deployment local
+```
+
+3. 运行时设置 → 粘贴 Key →「保存 Key」→ 模式选「云 API」或「自动选择」（本地不可用时走云）。
+4. 结束后点「清除 Key」。公共演示页请用 `--deployment public`（页面会声明 Key 经服务端）。
+
 ### 单测
 
 ```bash
 python -m pytest -q
 ```
 
-涵盖：双角色 Prompt、中文标准化、ComfyUI 客户端 mock、能力检查、mock 生成与单并发锁。
+覆盖：Key 不落盘、校验失败不入库、自动路由优先级、Mirror 不发送 HF Token、云端无 LoRA 引用则禁用；以及 M0/M2 既有用例。
