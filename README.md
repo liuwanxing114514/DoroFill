@@ -1,6 +1,6 @@
 # DoroFill
 
-AI meme/sticker generation experiment.
+AI meme/sticker generation experiment（非官方 · 非商业粉丝实验）。
 
 Planning notes live under [`docs/`](./docs/); branch and agent session boundaries
 are in [`docs/AGENT_BRANCH_CONVENTIONS.md`](./docs/AGENT_BRANCH_CONVENTIONS.md).
@@ -11,36 +11,96 @@ are in [`docs/AGENT_BRANCH_CONVENTIONS.md`](./docs/AGENT_BRANCH_CONVENTIONS.md).
 - Keep character assets and model/data packages separate from source code.
 - Keep the first public branch small and code-focused.
 
-## M0：角色插件骨架
-
-可插拔 `characters/*/character.json` 扫描、校验与 Prompt 纯函数拼装（无 GPU / 无 UI）。
+## 快速开始
 
 ```bash
 python -m pip install -e ".[dev]"
 python -m pytest -q
 ```
 
-导出 JSON Schema：
+若官方 PyPI 过慢或失败，改用镜像（任选其一）：
+
+```bash
+# 清华
+python -m pip install -e ".[dev]" -i https://pypi.tuna.tsinghua.edu.cn/simple --trusted-host pypi.tuna.tsinghua.edu.cn
+
+# 阿里云
+python -m pip install -e ".[dev]" -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com
+
+# 中科大
+python -m pip install -e ".[dev]" -i https://pypi.mirrors.ustc.edu.cn/simple --trusted-host pypi.mirrors.ustc.edu.cn
+```
+
+也可写入用户级配置（永久生效）：
+
+```bash
+python -m pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple
+python -m pip config set global.trusted-host pypi.tuna.tsinghua.edu.cn
+```
+
+说明：此处镜像仅用于 **pip 依赖安装**。基础模型 / LoRA 的多源下载（HF → HF-Mirror → ModelScope）属于 M2.5，不在本里程碑范围。
+
+## M0：角色插件骨架
+
+可插拔 `characters/*/character.json` 扫描、校验与 Prompt 纯函数拼装。
 
 ```bash
 python scripts/export_character_schema.py
 ```
-
-示例：
 
 ```python
 from pathlib import Path
 from dorofill import CharacterRegistry, PromptBuilder
 
 registry = CharacterRegistry()
-result = registry.load(Path("characters"))
-assert "doro" in registry and "demo_pup" in registry
-
+registry.load(Path("characters"))
 built = PromptBuilder.build(
     registry.get("doro"),
-    user_input="holding a coffee cup",
+    user_input="加班赶方案",
     emotion="开心",
     action="上班",
 )
 print(built.positive)
+print(built.explanation)
 ```
+
+## M2：本地文生图闭环
+
+- Prompt Builder：中文预设映射 + 自由输入标准化为英文片段。
+- ComfyUI：健康检查、工作流提交/取图、checkpoint/LoRA/工作流能力检查。
+- Gradio 两栏：角色、情绪、动作、Seed、比例、高级选项；生成本地并发=1。
+- Doro 与 `demo_pup` 共用同一生成流程（核心代码无角色名硬编码）。
+
+### 无 ComfyUI / 验收（mock）
+
+```bash
+python -m dorofill --mock-force
+# 或
+dorofill --mock-force
+```
+
+浏览器打开终端提示的本地地址（默认 `http://127.0.0.1:7860`）。切换角色无需重启。
+
+仅 `--mock`：优先真机；本地未就绪或提交失败时回退占位图。
+
+### 有 ComfyUI 时的手动步骤
+
+1. 启动 ComfyUI（默认 `http://127.0.0.1:8188`）。
+2. 将基座 checkpoint 放入 ComfyUI `models/checkpoints/`（需能匹配角色包 `checkpoint_id`，如 `animagine-xl-4`）。
+3. 将角色 LoRA 放入 `models/loras/`（文件名与角色包 `model.lora_path`  basename 一致，或可被子串匹配）。无真实权重时可用占位文件名做连通性检查，但无法得到角色一致性出图。
+4. 确认仓库内工作流存在：`workflows/sdxl_lora.json`。
+5. 启动 UI（不要加 `--mock-force`）：
+
+```bash
+python -m dorofill --comfy-url http://127.0.0.1:8188
+```
+
+6. 顶部状态应为「本地 ComfyUI 已连接」且资产就绪；选择角色 → 填「正在____」或点情绪/动作 → 生成。无需 API Key。
+
+### 单测
+
+```bash
+python -m pytest -q
+```
+
+涵盖：双角色 Prompt、中文标准化、ComfyUI 客户端 mock、能力检查、mock 生成与单并发锁。

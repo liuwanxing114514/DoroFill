@@ -1,6 +1,6 @@
 """纯函数 Prompt 拼接：角色配置 + 用户字段 → 内部 prompt。
 
-不访问网络、不调用 ComfyUI；仅做字符串组装，供后续推理管线消费。
+不访问网络、不调用 ComfyUI；仅做字符串组装与中文标准化，供推理管线消费。
 """
 
 from __future__ import annotations
@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from dorofill.models import CharacterPackage
+from dorofill.normalize import NormalizedInput, normalize_user_input
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,13 +27,15 @@ class BuiltPrompt:
     emotion_text: str = ""
     action_text: str = ""
     user_prompt: str = ""
+    user_input_raw: str = ""
+    explanation: str = ""
 
 
 class PromptBuilder:
     """按角色包模板拼装内部 Prompt。
 
     预设键（如中文「开心」）优先查 ``presets``；查不到则把输入当作原文片段，
-    避免 UI 层硬编码某个角色的标签表。
+    避免 UI 层硬编码某个角色的标签表。自由输入经 ``normalize_user_input`` 英文化。
     """
 
     @staticmethod
@@ -48,6 +51,10 @@ class PromptBuilder:
         mapped = presets.get(stripped)
         if mapped is not None:
             return stripped, mapped
+        # 非预设键：若为中文短语，尝试全局标准化；否则原文
+        normalized = normalize_user_input(stripped)
+        if normalized.changed and normalized.english:
+            return stripped, normalized.english
         return stripped, stripped
 
     @classmethod
@@ -64,9 +71,9 @@ class PromptBuilder:
         action_key, action_text = cls.resolve_preset(
             character.presets.actions, action
         )
-        user_prompt = user_input.strip() if user_input else ""
+        normalized = normalize_user_input(user_input)
+        user_prompt = normalized.english
 
-        # format 只填协议允许的占位符；空字段后续再压缩逗号
         filled = character.prompt.template.format(
             trigger=character.model.trigger_token,
             base_prompt=character.prompt.base_prompt,
@@ -74,6 +81,19 @@ class PromptBuilder:
             emotion=emotion_text,
             action=action_text,
         )
+
+        explanation_parts = [
+            f"角色: {character.display_name} ({character.id})",
+        ]
+        if emotion_key:
+            explanation_parts.append(f"情绪: {emotion_key} → {emotion_text}")
+        if action_key:
+            explanation_parts.append(f"动作: {action_key} → {action_text}")
+        if normalized.explanation:
+            explanation_parts.append(normalized.explanation)
+        elif user_prompt:
+            explanation_parts.append(f"自由输入: {user_prompt}")
+
         return BuiltPrompt(
             positive=_collapse_comma_segments(filled),
             negative=character.prompt.negative_prompt,
@@ -83,13 +103,16 @@ class PromptBuilder:
             emotion_text=emotion_text,
             action_text=action_text,
             user_prompt=user_prompt,
+            user_input_raw=normalized.raw,
+            explanation=" | ".join(explanation_parts),
         )
 
 
 def _collapse_comma_segments(text: str) -> str:
-    """去掉因空占位产生的空段，得到 ``a, b, c`` 形式。
-
-    单次线性扫描，角色规模下可忽略开销。
-    """
+    """去掉因空占位产生的空段，得到 ``a, b, c`` 形式。"""
     parts = (segment.strip() for segment in text.split(","))
     return ", ".join(part for part in parts if part)
+
+
+# 结果类型；normalize_user_input 请从 dorofill.normalize 导入
+__all__ = ["BuiltPrompt", "PromptBuilder", "NormalizedInput"]
