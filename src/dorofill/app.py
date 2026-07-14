@@ -1,6 +1,7 @@
-"""Gradio 界面（M2 + M2.5 运行时 / BYOK / 模型检测）。
+"""Gradio 界面（M2–M3：运行时 / BYOK / 加字与导出）。
 
-两栏布局保持不变；新增运行模式、环境检测与会话 Key。
+两栏生成流程保持不变；加字与导出为独立 CPU 模块，不经生成锁。
+界面无水印开关；输出始终无水印。
 """
 
 from __future__ import annotations
@@ -11,14 +12,20 @@ import random
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
+
 from dorofill.comfyui.client import ComfyUIClient
 from dorofill.credentials import SessionCredentialStore
+from dorofill.export_config import load_export_config
+from dorofill.export_io import LocalHistoryStore, WATERMARK_ENABLED
+from dorofill.fonts import resolve_font_path
 from dorofill.generation import ASPECT_RATIOS, GenerateRequest, GenerationService
 from dorofill.model_manager.catalog import ModelCatalog
 from dorofill.model_manager.manager import ModelManager
 from dorofill.registry import CharacterRegistry
 from dorofill.runtime.detect import detect_gpu, vram_hint_for
 from dorofill.runtime.modes import RuntimeMode
+from dorofill.text_overlay import TextOverlayRequest
 
 LOGGER = logging.getLogger(__name__)
 
@@ -26,7 +33,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CHARACTERS = REPO_ROOT / "characters"
 DEFAULT_COMFY_URL = "http://127.0.0.1:8188"
 DEFAULT_CATALOG = REPO_ROOT / "config" / "model_catalog.json"
+DEFAULT_EXPORT_CONFIG = REPO_ROOT / "config" / "export.json"
 DEFAULT_DATA_ROOT = REPO_ROOT / "DoroToolData"
+DEFAULT_HISTORY_ROOT = REPO_ROOT / "outputs" / "history"
 
 DISCLAIMER = "非官方 · 非商业粉丝实验"
 
@@ -66,6 +75,8 @@ def build_app(
     deployment: str = "local",
     data_root: Path = DEFAULT_DATA_ROOT,
     catalog_path: Path = DEFAULT_CATALOG,
+    export_config_path: Path = DEFAULT_EXPORT_CONFIG,
+    history_root: Path = DEFAULT_HISTORY_ROOT,
 ) -> Any:
     import gradio as gr
 
@@ -87,6 +98,25 @@ def build_app(
         credentials=credentials,
         mock=mock,
         mock_force=mock_force,
+    )
+
+    export_cfg = load_export_config(export_config_path)
+    if export_cfg.watermark or WATERMARK_ENABLED:
+        raise RuntimeError("watermark must stay disabled")
+    history = LocalHistoryStore(Path(history_root), config=export_cfg)
+    style_choices = export_cfg.style_labels()
+    style_id_by_label = {label: sid for label, sid in style_choices}
+    style_ids = {sid for _, sid in style_choices}
+    default_style = export_cfg.default_style_id
+    font_path = resolve_font_path(export_cfg, repo_root=REPO_ROOT)
+    has_cjk_font = font_path is not None
+    font_note = (
+        f"中文字体: {font_path}"
+        if has_cjk_font
+        else (
+            "未找到中文字体：请将 NotoSansSC 等放入 assets/fonts/，"
+            "或安装系统字体（Windows 微软雅黑等）。缺字时可能出现方框。"
+        )
     )
 
     model_manager: ModelManager | None = None
@@ -231,7 +261,13 @@ def build_app(
             result = service.generate(req)
         except Exception as exc:  # noqa: BLE001
             LOGGER.exception("generate failed")
-            return None, f"生成失败: {exc}", status_text(character_id, mode_label), ""
+            return (
+                None,
+                f"生成失败: {exc}",
+                status_text(character_id, mode_label),
+                "",
+                None,
+            )
 
         explanation = result.prompt.explanation
         prompt_view = (
@@ -244,7 +280,13 @@ def build_app(
                 f"{result.width}x{result.height}, seed={result.seed}）\n"
                 f"{result.route_reason or ''}\n{explanation}"
             )
-            return result.image, msg, status_text(character_id, mode_label), prompt_view
+            return (
+                result.image,
+                msg,
+                status_text(character_id, mode_label),
+                prompt_view,
+                result.image,
+            )
 
         setup = ""
         if result.setup_steps:
@@ -256,10 +298,139 @@ def build_app(
             f"生成失败: {result.error}\n{explanation}{setup}",
             status_text(character_id, mode_label),
             prompt_view,
+            None,
         )
 
     def on_random_seed() -> int:
         return random.randint(0, 2**31 - 1)
+
+    def _overlay_request(
+        top_text: str,
+        bottom_text: str,
+        style_label_or_id: str,
+        font_size: float,
+        margin: float,
+    ) -> TextOverlayRequest:
+        if style_label_or_id in style_id_by_label:
+            style_id = style_id_by_label[style_label_or_id]
+        elif style_label_or_id in style_ids:
+            style_id = style_label_or_id
+        else:
+            style_id = default_style
+        return TextOverlayRequest(
+            top_text=top_text or "",
+            bottom_text=bottom_text or "",
+            style_id=style_id,
+            font_size=int(font_size),
+            margin=int(margin),
+        )
+
+    def _resolve_source(
+        last_image: Image.Image | None,
+        sample_image: Image.Image | None,
+    ) -> Image.Image | None:
+        # 样图优先：便于无 GPU / mock 时只验证加字导出。
+        if sample_image is not None:
+            return sample_image
+        return last_image
+
+    def on_preview_overlay(
+        last_image: Image.Image | None,
+        sample_image: Image.Image | None,
+        top_text: str,
+        bottom_text: str,
+        style_value: str,
+        font_size: float,
+        margin: float,
+    ):
+        source = _resolve_source(last_image, sample_image)
+        if source is None:
+            return None, "请先生成，或上传本地样图后再预览加字"
+        try:
+            req = _overlay_request(
+                top_text, bottom_text, style_value, font_size, margin
+            )
+            out = history.prepare_image(source, req, repo_root=REPO_ROOT)
+            note = "加字预览已更新（无水印）"
+            if not has_cjk_font:
+                note += "；警告：当前未解析到 CJK 字体"
+            return out, note
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.exception("overlay preview failed")
+            # 失败时保留用户输入与上次预览来源，不清空控件。
+            return last_image, f"加字预览失败: {exc}"
+
+    def on_export(
+        kind: str,
+        last_image: Image.Image | None,
+        sample_image: Image.Image | None,
+        character_id: str,
+        seed: float,
+        top_text: str,
+        bottom_text: str,
+        style_value: str,
+        font_size: float,
+        margin: float,
+    ):
+        """CPU 导出：不调用 GenerationService，不占用生成锁。"""
+        source = _resolve_source(last_image, sample_image)
+        if source is None:
+            return None, None, None, "无可用图片：请先生成或上传样图"
+        try:
+            req = _overlay_request(
+                top_text, bottom_text, style_value, font_size, margin
+            )
+            seed_i = int(seed)
+            if kind == "png":
+                path = history.export_png(
+                    source,
+                    character_id=character_id,
+                    seed=seed_i,
+                    overlay=req,
+                    repo_root=REPO_ROOT,
+                )
+                return str(path), None, None, f"已导出 PNG（无水印）: {path}"
+            if kind == "gif":
+                path = history.export_gif(
+                    source,
+                    character_id=character_id,
+                    seed=seed_i,
+                    overlay=req,
+                    repo_root=REPO_ROOT,
+                )
+                return (
+                    None,
+                    str(path),
+                    None,
+                    (
+                        f"已导出循环 GIF（frames={export_cfg.gif_frame_count}, "
+                        f"duration={export_cfg.gif_frame_duration_ms}ms, "
+                        f"loop={export_cfg.gif_loop}）: {path}"
+                    ),
+                )
+            # zip: 先写 png+gif 再打包本会话产物
+            artifacts = history.export_bundle(
+                source,
+                character_id=character_id,
+                seed=seed_i,
+                overlay=req,
+                repo_root=REPO_ROOT,
+                include_png=True,
+                include_gif=True,
+                include_zip=True,
+            )
+            return (
+                str(artifacts.png_path) if artifacts.png_path else None,
+                str(artifacts.gif_path) if artifacts.gif_path else None,
+                str(artifacts.zip_path) if artifacts.zip_path else None,
+                (
+                    f"已导出 ZIP（仅本机会话 {history.session_id}）: "
+                    f"{artifacts.zip_path}"
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.exception("export failed")
+            return None, None, None, f"导出失败: {exc}"
 
     theme = gr.themes.Soft(
         primary_hue="pink",
@@ -271,8 +442,10 @@ def build_app(
         gr.Markdown(
             f"# Doro 表情生成器\n"
             f"<small>{DISCLAIMER}</small>\n\n"
-            f"{key_notice}"
+            f"{key_notice}\n\n"
+            f"输出始终无水印。{font_note}"
         )
+        last_image_state = gr.State(None)
 
         with gr.Accordion("运行时设置", open=True):
             mode = gr.Radio(
@@ -399,6 +572,60 @@ def build_app(
                     interactive=False,
                 )
 
+        with gr.Accordion("加字与导出（CPU，无水印）", open=True):
+            gr.Markdown(
+                "生成排队 concurrency=1；加字/压缩为独立 CPU 路径，"
+                "可在无 GPU / mock / 本地样图上验证。"
+                f"本机历史会话: `{history.session_id}`"
+            )
+            sample_image = gr.Image(
+                label="本地样图（可选，无生成结果时用其验证加字/导出）",
+                type="pil",
+                height=200,
+            )
+            with gr.Row():
+                top_text = gr.Textbox(label="顶部文字", lines=2)
+                bottom_text = gr.Textbox(label="底部文字", lines=2)
+            text_style = gr.Radio(
+                label="描边样式",
+                choices=style_choices,
+                value=default_style,
+            )
+            with gr.Row():
+                font_size = gr.Slider(
+                    label="字号",
+                    minimum=12,
+                    maximum=128,
+                    step=1,
+                    value=export_cfg.default_font_size,
+                )
+                text_margin = gr.Slider(
+                    label="边距",
+                    minimum=0,
+                    maximum=120,
+                    step=1,
+                    value=export_cfg.default_margin,
+                )
+            overlay_btn = gr.Button("预览加字")
+            overlay_preview = gr.Image(
+                label="加字预览",
+                type="pil",
+                height=360,
+            )
+            export_msg = gr.Textbox(
+                label="导出说明 / 错误",
+                lines=2,
+                interactive=False,
+            )
+            with gr.Row():
+                png_btn = gr.Button("导出 PNG")
+                gif_btn = gr.Button("导出 GIF")
+                zip_btn = gr.Button("导出历史 ZIP")
+            with gr.Row():
+                png_file = gr.File(label="PNG 文件")
+                gif_file = gr.File(label="GIF 文件")
+                zip_file = gr.File(label="ZIP 文件")
+
         character.change(
             fn=on_character_change,
             inputs=[character, mode],
@@ -444,7 +671,71 @@ def build_app(
                 mode,
                 comfy_box,
             ],
-            outputs=[preview, message, status, prompt_box],
+            outputs=[
+                preview,
+                message,
+                status,
+                prompt_box,
+                last_image_state,
+            ],
+        )
+        overlay_btn.click(
+            fn=on_preview_overlay,
+            inputs=[
+                last_image_state,
+                sample_image,
+                top_text,
+                bottom_text,
+                text_style,
+                font_size,
+                text_margin,
+            ],
+            outputs=[overlay_preview, export_msg],
+        )
+        png_btn.click(
+            fn=lambda *args: on_export("png", *args),
+            inputs=[
+                last_image_state,
+                sample_image,
+                character,
+                seed,
+                top_text,
+                bottom_text,
+                text_style,
+                font_size,
+                text_margin,
+            ],
+            outputs=[png_file, gif_file, zip_file, export_msg],
+        )
+        gif_btn.click(
+            fn=lambda *args: on_export("gif", *args),
+            inputs=[
+                last_image_state,
+                sample_image,
+                character,
+                seed,
+                top_text,
+                bottom_text,
+                text_style,
+                font_size,
+                text_margin,
+            ],
+            outputs=[png_file, gif_file, zip_file, export_msg],
+        )
+        zip_btn.click(
+            fn=lambda *args: on_export("zip", *args),
+            inputs=[
+                last_image_state,
+                sample_image,
+                character,
+                seed,
+                top_text,
+                bottom_text,
+                text_style,
+                font_size,
+                text_margin,
+            ],
+            outputs=[png_file, gif_file, zip_file, export_msg],
         )
 
     return demo
@@ -453,7 +744,7 @@ def build_app(
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(
-        description="DoroFill M2.5 runtime / BYOK / model UI"
+        description="DoroFill Gradio UI（生成 + 加字导出）"
     )
     parser.add_argument(
         "--characters", type=Path, default=DEFAULT_CHARACTERS, help="角色包根目录"
@@ -487,6 +778,18 @@ def main(argv: list[str] | None = None) -> None:
         default=DEFAULT_CATALOG,
         help="可信模型清单 JSON",
     )
+    parser.add_argument(
+        "--export-config",
+        type=Path,
+        default=DEFAULT_EXPORT_CONFIG,
+        help="加字/导出规格 JSON",
+    )
+    parser.add_argument(
+        "--history-root",
+        type=Path,
+        default=DEFAULT_HISTORY_ROOT,
+        help="本机导出历史根目录（按会话子目录隔离）",
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=7860)
     parser.add_argument("--share", action="store_true")
@@ -500,6 +803,8 @@ def main(argv: list[str] | None = None) -> None:
         deployment=args.deployment,
         data_root=args.data_root,
         catalog_path=args.catalog,
+        export_config_path=args.export_config,
+        history_root=args.history_root,
     )
     demo.queue(default_concurrency_limit=1)
     demo.launch(server_name=args.host, server_port=args.port, share=args.share)

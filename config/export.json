@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "png": {
+    "max_side": null,
+    "optimize": true
+  },
+  "gif": {
+    "frame_count": 8,
+    "frame_duration_ms": 120,
+    "loop": 0,
+    "max_side": 512,
+    "colors": 256
+  },
+  "text": {
+    "default_font_size": 48,
+    "default_margin": 24,
+    "default_stroke_width": 4,
+    "default_style_id": "white_black_stroke",
+    "styles": {
+      "white_black_stroke": {
+        "label": "白字黑边",
+        "fill": [255, 255, 255],
+        "stroke_fill": [0, 0, 0],
+        "stroke_width": 4,
+        "background": null
+      },
+      "yellow_black_stroke": {
+        "label": "黄字黑边",
+        "fill": [255, 220, 0],
+        "stroke_fill": [0, 0, 0],
+        "stroke_width": 4,
+        "background": null
+      },
+      "black_white_bg": {
+        "label": "黑字白底",
+        "fill": [0, 0, 0],
+        "stroke_fill": null,
+        "stroke_width": 0,
+        "background": [255, 255, 255],
+        "background_padding": 8
+      }
+    }
+  },
+  "history": {
+    "root_subdir": "history",
+    "zip_name_pattern": "dorofill_{character_id}_{stamp}_{seed}.zip",
+    "png_name_pattern": "dorofill_{character_id}_{stamp}_{seed}.png",
+    "gif_name_pattern": "dorofill_{character_id}_{stamp}_{seed}.gif"
+  },
+  "fonts": {
+    "bundled_dir": "assets/fonts",
+    "preferred_filenames": [
+      "NotoSansSC-Regular.otf",
+      "NotoSansSC-Regular.ttf",
+      "SourceHanSansSC-Regular.otf",
+      "SourceHanSansCN-Regular.otf"
+    ],
+    "system_fallbacks": [
+      "C:/Windows/Fonts/msyh.ttc",
+      "C:/Windows/Fonts/msyhbd.ttc",
+      "C:/Windows/Fonts/simhei.ttf",
+      "C:/Windows/Fonts/simsun.ttc",
+      "/System/Library/Fonts/PingFang.ttc",
+      "/System/Library/Fonts/STHeiti Light.ttc",
+      "/Library/Fonts/Arial Unicode.ttf",
+      "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+      "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+      "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+      "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+      "/usr/share/fonts/truetype/arphic/uming.ttc"
+    ]
+  },
+  "watermark": false
+}

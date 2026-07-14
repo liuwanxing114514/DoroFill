@@ -73,7 +73,7 @@ class EnvironmentReport:
             parts.append(self.local_capability.summary())
         parts.append(
             "CPU 仍可使用 Prompt 拼装"
-            + ("；加字/导出见后续里程碑占位" if self.cpu_ok_for_prompt else "")
+            + ("；加字/PNG/GIF/ZIP 导出可在本机完成" if self.cpu_ok_for_prompt else "")
         )
         return " | ".join(parts)
 
