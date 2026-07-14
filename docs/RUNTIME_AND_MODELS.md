@@ -1,0 +1,202 @@
+# 运行方式与模型分发
+
+最后更新：2026-07-14
+
+## 1. 当前架构决定
+
+项目采用“本地优先 + 用户自带 Key（BYOK）兜底”：
+
+1. 优先检测本地 ComfyUI、GPU、显存及目标工作流所需模型。
+2. 本地条件满足时直接本地生成，不要求 API Key。
+3. 本地不可用时引导选择云提供商并填写自己的 Key。
+4. CPU 环境仍可使用 Prompt、加字、格式转换、GIF 和 ZIP 导出。
+5. 项目方不运行常驻付费 GPU；公开页面仅承担轻量界面、配置和安装引导。
+
+基础路由：
+
+```python
+if local_backend.is_healthy() and local_backend.supports(character, task):
+    return local_backend.generate(request)
+if cloud_credentials and cloud_backend.supports(character, task):
+    return cloud_backend.generate(request)
+raise SetupRequired(missing_requirements)
+```
+
+不能仅根据显存决定路由；还必须检查后端、checkpoint、LoRA、工作流和任务类型是否匹配。
+
+## 2. MVP 后端
+
+### 本地：ComfyUI API
+
+- 默认地址：`http://127.0.0.1:8188`。
+- 图片：Animagine XL 4.0 或兼容 SDXL checkpoint + 独立角色 LoRA。
+- 视频：后续接 LTX-Video 工作流，不属于第一版完成条件。
+- 本地 Gradio 应用负责健康检查、工作流参数注入、提交、轮询和结果读取。
+- 远程公开页面通常不能可靠访问用户的 `localhost`，因此本地生成应通过本地启动器完成。
+
+### 云端：BYOK
+
+- MVP 先实现一个适配器，优先考虑 Hugging Face Inference Providers。
+- 如果统一接口不能加载指定角色 LoRA，再增加 fal.ai 或 Replicate 专用适配器。
+- 每个角色包必须明确声明各后端的模型/LoRA 映射；不能假设所有云提供商都支持自定义 LoRA。
+- 云端价格、额度和模型可用性由提供商决定，界面不得承诺免费。
+
+## 3. 运行模式 UI
+
+```text
+生成方式：[自动选择（推荐）]
+
+本地生成
+  ComfyUI 地址：http://127.0.0.1:8188
+  [检测连接] [扫描模型]
+
+云 API
+  提供商：[Hugging Face / 后续适配器]
+  API Key：[••••••••••]
+  [验证 Key] [清除 Key]
+```
+
+自动模式的优先级为：可用本地后端 → 已配置且支持当前角色的云后端 → 显示配置向导。
+
+保守硬件提示：
+
+| 显存 | 图片生成建议 | 视频建议 |
+|---:|---|---|
+| 无独显 | 使用云 API | 使用云 API |
+| 8 GB | 低显存/较低分辨率，可尝试 | 默认关闭 |
+| 12 GB | SDXL + LoRA 可用 | 仅提示实验性 |
+| 16 GB | 图片本地优先 | 可尝试轻量视频工作流 |
+| 24 GB+ | 图片本地优先 | 更适合本地视频 |
+
+AMD、NVIDIA 和不同操作系统的实际兼容性不同，检测结果必须允许用户手动覆盖。
+
+## 4. 安装包与模型体积
+
+- 默认安装包只包含程序、工作流、Schema、字体/导出资源和示例配置。
+- Animagine XL/SDXL 完整 checkpoint 通常为数 GB，不进入默认安装包。
+- 角色 LoRA 通常约几十到数百 MB，作为独立角色包安装。
+- 视频模型为数 GB 或更大，只在用户启用视频功能时下载。
+- 选择云端模式的用户不需要下载本地基础模型。
+
+推荐数据目录：
+
+```text
+DoroToolData/
+├─ models/
+│  ├─ checkpoints/
+│  ├─ loras/
+│  └─ video/
+├─ characters/
+├─ workflows/
+└─ downloads/
+```
+
+如果用户已有 ComfyUI，优先扫描其 `models/checkpoints`、`models/loras` 等目录，避免复制模型。额外路径通过配置声明，不移动或删除用户已有文件。
+
+## 5. 第一版推荐模型
+
+图片默认基座：
+
+- 模型：Animagine XL 4.0。
+- 权威页：`https://huggingface.co/cagliostrolab/animagine-xl-4.0`。
+- 用途：动漫/卡通角色图片和表情图 LoRA 基座。
+- 角色 LoRA 必须记录训练时使用的确切基座和 revision，不能与不兼容 checkpoint 混用。
+
+通用基线：
+
+- 模型：SDXL Base 1.0。
+- 权威页：`https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0`。
+- 用途：训练/推理对照，不与 Animagine 同时作为用户必装项。
+
+视频实验：
+
+- 模型：LTX-Video 官方发布。
+- 权威页：`https://huggingface.co/Lightricks/LTX-Video`。
+- 不进入 MVP 默认安装和自动下载清单。
+
+## 6. 下载源与优先级
+
+### Hugging Face 官方
+
+- 地址：`https://huggingface.co`。
+- 角色：权威元数据、许可证、模型说明和首选文件源。
+- 私有/受限仓库 Token 只允许发送到官方域名。
+
+### HF-Mirror
+
+- 地址：`https://hf-mirror.com`。
+- 角色：第三方公益 HF 兼容镜像，用于中国大陆网络回退。
+- 标记为非官方，不发送 Hugging Face Token。
+- 下载结果必须与清单中的 SHA-256 和文件大小一致。
+
+### ModelScope 魔搭
+
+- 地址：`https://modelscope.cn`。
+- 角色：项目主动维护的国内副本。
+- 使用 ModelScope SDK/适配器；它不是 `HF_ENDPOINT`。
+- 只有清单提供了对应 `model_id`、revision 和文件名时才能使用。
+
+### OpenCSG（后续可选）
+
+- 地址：`https://opencsg.com`。
+- 作为后续独立模型仓库适配器，不进入 MVP 必做范围。
+
+自动下载顺序：Hugging Face 官方 → HF-Mirror → 项目维护的 ModelScope 副本 → 手动导入。切换来源前复用临时文件和断点信息。
+
+## 7. 可信模型清单
+
+应用不让普通用户在仓库文件列表中自行猜选文件。每个资产必须进入可信清单：
+
+```json
+{
+  "id": "animagine-xl-4",
+  "kind": "checkpoint",
+  "license": "openrail++",
+  "canonical_url": "https://huggingface.co/cagliostrolab/animagine-xl-4.0",
+  "required_space_bytes": 8000000000,
+  "sources": [
+    {
+      "adapter": "huggingface",
+      "endpoint": "https://huggingface.co",
+      "repo_id": "cagliostrolab/animagine-xl-4.0",
+      "revision": "REPLACE_WITH_PINNED_COMMIT",
+      "filename": "REPLACE_WITH_VERIFIED_FILENAME"
+    },
+    {
+      "adapter": "huggingface",
+      "endpoint": "https://hf-mirror.com",
+      "repo_id": "cagliostrolab/animagine-xl-4.0",
+      "revision": "REPLACE_WITH_PINNED_COMMIT",
+      "filename": "REPLACE_WITH_VERIFIED_FILENAME",
+      "allow_token": false
+    },
+    {
+      "adapter": "modelscope",
+      "model_id": "REPLACE_WITH_OWNED_MIRROR_ID",
+      "revision": "REPLACE_WITH_PINNED_REVISION",
+      "filename": "REPLACE_WITH_VERIFIED_FILENAME"
+    }
+  ],
+  "sha256": "REPLACE_WITH_VERIFIED_SHA256"
+}
+```
+
+占位值必须在开发时从选定文件实测填写，未填写完整的资产不得出现在“一键下载”中。
+
+下载流程：检查空间 → 下载到临时文件 → 支持续传 → 校验大小和 SHA-256 → 原子移动到正式目录 → 更新本地索引。失败文件不得被工作流加载。
+
+## 8. API Key 与下载安全
+
+- Key 输入框使用密码模式，只存于当前会话内存。
+- 不写入配置文件、数据库、日志、异常堆栈或分析服务。
+- 提供“清除 Key”，退出时清理会话状态。
+- 公共 Gradio 的 Python 回调运行在服务器，必须明确告知 Key 会经过该服务端；不能宣传“Key 永不离开设备”。
+- 本地版直接调用云提供商时，Key 留在用户设备，是隐私推荐方案。
+- 自定义模型端点仅允许 HTTPS，默认不携带任何 Token。
+- 模型许可证和版权说明来自 canonical URL；镜像不能替代权威 Model Card。
+
+## 9. 当前开发机基线
+
+已确认的开发环境：RX 9070 XT（约 16 GB 显存）、Ryzen 7 7700、48 GB 内存；现有 PyTorch ROCm 环境能完成 FP16 GPU backward 基础测试。图片 LoRA 训练和本地图片推理具备试验条件。
+
+Windows 原生 ROCm 训练兼容性仍需以实际脚本验证。稳定训练优先考虑 WSL2/Linux；产品不能把当前开发机的成功等同于所有 AMD 用户均可运行。

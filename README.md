@@ -2,7 +2,7 @@
 
 AI meme/sticker generation experiment.
 
-The repository is intentionally kept minimal for now. Full project notes and setup instructions will be written later.
+The repository is intentionally kept minimal for now. Planning notes live under [`docs/`](./docs/); branch and agent session boundaries are in [`docs/AGENT_BRANCH_CONVENTIONS.md`](./docs/AGENT_BRANCH_CONVENTIONS.md).
 
 ## Current Policy
 
