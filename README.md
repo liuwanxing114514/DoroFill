@@ -5,6 +5,9 @@ AI meme/sticker generation experiment（非官方 · 非商业粉丝实验）。
 Planning notes live under [`docs/`](./docs/); branch and agent session boundaries
 are in [`docs/AGENT_BRANCH_CONVENTIONS.md`](./docs/AGENT_BRANCH_CONVENTIONS.md).
 
+M1 的公开工程参数、冻结评测结果与权重分发决定见
+[`docs/M1_VALIDATION_REPORT.md`](./docs/M1_VALIDATION_REPORT.md)。
+
 ## Current Policy
 
 - Do not commit scraped assets, training images, model files, or generated outputs.
@@ -70,6 +73,27 @@ print(built.explanation)
 - ComfyUI：健康检查、工作流提交/取图、checkpoint/LoRA/工作流能力检查。
 - Gradio 两栏：角色、情绪、动作、Seed、比例、高级选项；生成本地并发=1。
 - Doro 与 `demo_pup` 共用同一生成流程（核心代码无角色名硬编码）。
+
+### 当前开发机：复用冻结 M1 LoRA 直接推理
+
+无需复制模型到 ComfyUI，也不会下载权重。以下单条命令使用现有 ROCm 环境、
+Animagine XL 4.0 和 1000-step M1 LoRA，启动单并发本地页面：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\run_local_inference.ps1
+```
+
+浏览器访问 `http://127.0.0.1:7861`。入口自动且只注入一次 `drx_doro`，支持
+固定 Seed、宽高、Steps、CFG、Euler a/Euler 和 LoRA weight。每次生成会在
+`outputs/direct_inference/<run_id>/` 保存 PNG、`parameters.json` 与
+`inference.log`，用于复现和排错。该入口只用于当前已验证的 Doro M1 模型组合，
+不会替代可插拔角色的 ComfyUI 主流程。
+
+也可不启动页面，直接生成一张后退出：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\run_local_inference.ps1 -OneShot -Prompt "happy expression, waving, full body, simple white background, 2d anime illustration" -Seed 2026071501
+```
 
 ### 无 ComfyUI / 验收（mock）
 
