@@ -105,6 +105,33 @@ def test_import_success_and_reuse(tmp_path: Path) -> None:
     assert path1.name == "shared.safetensors"
 
 
+def test_register_existing_verifies_without_copy(tmp_path: Path) -> None:
+    payload = b"existing-lora"
+    src = tmp_path / "comfy" / "models" / "loras" / "shared.safetensors"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(payload)
+    catalog = _catalog_with_asset(_sha(payload), filename=src.name)
+    catalog.assets[0].size_bytes = len(payload)
+    mgr = ModelManager(tmp_path / "data", catalog)
+
+    registered = mgr.register_existing("tiny-ckpt", src)
+
+    assert registered == src.resolve()
+    assert mgr.resolve_path("tiny-ckpt") == src.resolve()
+    assert not (mgr.checkpoints_dir / src.name).exists()
+
+
+def test_register_existing_rejects_wrong_sha(tmp_path: Path) -> None:
+    src = tmp_path / "wrong.safetensors"
+    src.write_bytes(b"wrong")
+    catalog = _catalog_with_asset(_sha(b"expected"), filename=src.name)
+    mgr = ModelManager(tmp_path / "data", catalog)
+
+    with pytest.raises(ModelAssetError, match="SHA-256 mismatch"):
+        mgr.register_existing("tiny-ckpt", src)
+    assert mgr.resolve_path("tiny-ckpt") is None
+
+
 def test_mirror_never_sends_token() -> None:
     catalog = _catalog_with_asset(_sha(b"x"))
     mirror = next(

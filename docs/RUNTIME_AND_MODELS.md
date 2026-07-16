@@ -200,3 +200,11 @@ DoroToolData/
 已确认的开发环境：RX 9070 XT（约 16 GB 显存）、Ryzen 7 7700、48 GB 内存；现有 PyTorch ROCm 环境能完成 FP16 GPU backward 基础测试。图片 LoRA 训练和本地图片推理具备试验条件。
 
 Windows 原生 ROCm 训练兼容性仍需以实际脚本验证。稳定训练优先考虑 WSL2/Linux；产品不能把当前开发机的成功等同于所有 AMD 用户均可运行。
+
+## 10. M5 启动与故障边界
+
+- CPU 配置/演示入口：`scripts/start_dorofill.ps1 -DemoOnly`。该模式禁用生成按钮，不运行也不模拟 SDXL；仍可查看配置、上传样图、加字和导出。
+- 本地模式只连接用户已经启动的 ComfyUI，不新建常驻 GPU 服务。模型按 ComfyUI 返回的 checkpoint/LoRA 列表检测，不移动或删除已有文件。
+- Doro V1 在可信清单中只有大小与 SHA-256，没有公开下载源，因此不进入一键下载；可用 `ModelManager.register_existing()` 校验并登记现有文件且不复制。
+- SHA 不符时拒绝登记/导入；缺模型时只给出安装、手动导入或 ComfyUI 路径指引。
+- CPU 或无 GPU 环境不得选择本地 SDXL 作为可用后端；可以使用 CPU 演示入口或角色明确支持的 BYOK 云后端。

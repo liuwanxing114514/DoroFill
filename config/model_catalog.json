@@ -31,6 +31,16 @@
         }
       ],
       "sha256": "REPLACE_WITH_VERIFIED_SHA256"
+    },
+    {
+      "id": "doro-lora-v1",
+      "kind": "lora",
+      "license": "internal_eval_only",
+      "canonical_url": "docs/DORO_LORA_V1_MODEL_CARD.md",
+      "required_space_bytes": 85439124,
+      "size_bytes": 85439124,
+      "sources": [],
+      "sha256": "d7366dabecc111aff074e44d264d326f9e0b5f3a79198ee93e1399d54e40c1c0"
     }
   ]
 }

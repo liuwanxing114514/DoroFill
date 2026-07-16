@@ -58,9 +58,12 @@ class ModelConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     base_model: str
+    base_model_revision: str | None = None
     lora_path: str | None = None
     lora_repo: str | None = None
     lora_weight_name: str | None = None
+    lora_size_bytes: int | None = None
+    lora_sha256: str | None = None
     trigger_token: str
     default_weight: float = 0.85
 
@@ -83,6 +86,17 @@ class ModelConfig(BaseModel):
         )
         _require_nonempty(self.trigger_token, "model.trigger_token")
         _require_nonempty(self.base_model, "model.base_model")
+        if self.base_model_revision is not None:
+            self.base_model_revision = _require_nonempty(
+                self.base_model_revision, "model.base_model_revision"
+            )
+        if self.lora_size_bytes is not None and self.lora_size_bytes <= 0:
+            raise ValueError("model.lora_size_bytes must be positive")
+        if self.lora_sha256 is not None:
+            digest = self.lora_sha256.strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError("model.lora_sha256 must be 64 hex characters")
+            self.lora_sha256 = digest
         return self
 
 
@@ -134,6 +148,7 @@ class DefaultsConfig(BaseModel):
     height: int = 1024
     steps: int = 28
     guidance_scale: float = 6.5
+    sampler: str = "Euler a"
 
     @model_validator(mode="after")
     def _validate_ranges(self) -> DefaultsConfig:
@@ -143,7 +158,24 @@ class DefaultsConfig(BaseModel):
         _require_in_range(
             self.guidance_scale, *GUIDANCE_RANGE, "defaults.guidance_scale"
         )
+        _require_nonempty(self.sampler, "defaults.sampler")
         return self
+
+
+class DistributionConfig(BaseModel):
+    """角色资产的权利/分发状态；与核心代码许可证严格分离。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: str = "internal_eval_only"
+    license_cleared: bool = False
+    remote_asset_url: str | None = None
+    notice: str = ""
+
+    @field_validator("status")
+    @classmethod
+    def _status_nonempty(cls, value: str) -> str:
+        return _require_nonempty(value, "distribution.status")
 
 
 class CapabilitiesConfig(BaseModel):
@@ -229,6 +261,7 @@ class CharacterPackage(BaseModel):
     defaults: DefaultsConfig = Field(default_factory=DefaultsConfig)
     capabilities: CapabilitiesConfig
     backends: BackendsConfig
+    distribution: DistributionConfig = Field(default_factory=DistributionConfig)
 
     # 由注册器注入，不属于 character.json
     package_dir: str | None = Field(default=None, exclude=True)

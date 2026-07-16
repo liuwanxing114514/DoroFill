@@ -30,14 +30,20 @@ from dorofill.text_overlay import TextOverlayRequest
 LOGGER = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CHARACTERS = REPO_ROOT / "characters"
+PACKAGE_RESOURCE_ROOT = Path(__file__).resolve().parent / "_resources"
+RESOURCE_ROOT = REPO_ROOT if (REPO_ROOT / "characters").is_dir() else PACKAGE_RESOURCE_ROOT
+DEFAULT_CHARACTERS = RESOURCE_ROOT / "characters"
 DEFAULT_COMFY_URL = "http://127.0.0.1:8188"
-DEFAULT_CATALOG = REPO_ROOT / "config" / "model_catalog.json"
-DEFAULT_EXPORT_CONFIG = REPO_ROOT / "config" / "export.json"
+DEFAULT_CATALOG = RESOURCE_ROOT / "config" / "model_catalog.json"
+DEFAULT_EXPORT_CONFIG = RESOURCE_ROOT / "config" / "export.json"
 DEFAULT_DATA_ROOT = REPO_ROOT / "DoroToolData"
 DEFAULT_HISTORY_ROOT = REPO_ROOT / "outputs" / "history"
 
 DISCLAIMER = "非官方 · 非商业粉丝实验"
+DEMO_ONLY_NOTICE = (
+    "**CPU 配置/演示模式**：不会运行或模拟 SDXL，生成按钮已禁用。"
+    "你仍可检测配置、查看模型清单、上传本地样图、加字并导出 PNG/GIF/ZIP。"
+)
 
 MODE_CHOICES = [
     RuntimeMode.AUTO.ui_label(),
@@ -72,6 +78,7 @@ def build_app(
     comfy_url: str = DEFAULT_COMFY_URL,
     mock: bool = False,
     mock_force: bool = False,
+    demo_only: bool = False,
     deployment: str = "local",
     data_root: Path = DEFAULT_DATA_ROOT,
     catalog_path: Path = DEFAULT_CATALOG,
@@ -94,10 +101,10 @@ def build_app(
     service = GenerationService(
         registry,
         client,
-        workflow_root=REPO_ROOT,
+        workflow_root=RESOURCE_ROOT,
         credentials=credentials,
         mock=mock,
-        mock_force=mock_force,
+        mock_force=bool(mock_force or demo_only),
     )
 
     export_cfg = load_export_config(export_config_path)
@@ -141,9 +148,11 @@ def build_app(
         """状态栏：路由结果 + 缓存 GPU 提示（避免与 route 重复打 Comfy）。"""
         mode = RuntimeMode.from_label(mode_label)
         service.set_mode(mode)
-        decision = service.route(character_id, mode=mode)
+        if demo_only:
+            return "● CPU 配置/演示模式（不运行 SDXL）"
         gpu = detect_gpu()
         gpu_bit = vram_hint_for(gpu.vram_mb if gpu.available else None)
+        decision = service.route(character_id, mode=mode)
         if mock_force:
             return f"● 强制 mock | {gpu_bit}"
         if decision.needs_setup:
@@ -185,6 +194,8 @@ def build_app(
             service.set_comfy_url(comfy.strip())
         client.clear_model_cache()
         env = service.probe_environment(character_id)
+        if demo_only:
+            return f"● CPU 配置/演示模式（不运行 SDXL） | {env.summary()}"
         mode = RuntimeMode.from_label(mode_label)
         decision = service.route(character_id, mode=mode)
         if mock_force:
@@ -445,6 +456,8 @@ def build_app(
             f"{key_notice}\n\n"
             f"输出始终无水印。{font_note}"
         )
+        if demo_only:
+            gr.Markdown(DEMO_ONLY_NOTICE)
         last_image_state = gr.State(None)
 
         with gr.Accordion("运行时设置", open=True):
@@ -523,7 +536,11 @@ def build_app(
                         next(iter(default_character.presets.actions), None)
                     ),
                 )
-                generate_btn = gr.Button("生成表情", variant="primary")
+                generate_btn = gr.Button(
+                    "生成表情（演示模式已禁用）" if demo_only else "生成表情",
+                    variant="primary",
+                    interactive=not demo_only,
+                )
 
                 with gr.Accordion("高级设置", open=False):
                     seed = gr.Number(label="Seed", value=42, precision=0)
@@ -761,6 +778,11 @@ def main(argv: list[str] | None = None) -> None:
         help="强制 mock，不调用 ComfyUI / 云 API",
     )
     parser.add_argument(
+        "--demo-only",
+        action="store_true",
+        help="CPU 配置/演示入口：禁用生成，不运行或模拟 SDXL；保留加字导出",
+    )
+    parser.add_argument(
         "--deployment",
         choices=("local", "public"),
         default="local",
@@ -800,6 +822,7 @@ def main(argv: list[str] | None = None) -> None:
         comfy_url=args.comfy_url,
         mock=bool(args.mock or args.mock_force),
         mock_force=bool(args.mock_force),
+        demo_only=bool(args.demo_only),
         deployment=args.deployment,
         data_root=args.data_root,
         catalog_path=args.catalog,

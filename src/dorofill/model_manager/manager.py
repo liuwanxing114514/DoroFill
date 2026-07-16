@@ -184,6 +184,12 @@ class ModelManager:
                 f"cannot import {asset_id}: no verified sha256 in catalog"
             )
 
+        if asset.size_bytes is not None and src.stat().st_size != asset.size_bytes:
+            raise ModelAssetError(
+                f"size mismatch for {asset_id}: expected {asset.size_bytes} bytes, "
+                f"got {src.stat().st_size}; file NOT installed"
+            )
+
         # 先拷到 downloads 临时区校验
         with tempfile.NamedTemporaryFile(
             dir=self.downloads_dir, delete=False, suffix=".import"
@@ -203,6 +209,33 @@ class ModelManager:
             if tmp_path.exists():
                 tmp_path.unlink(missing_ok=True)
             raise
+
+    def register_existing(self, asset_id: str, src: Path) -> Path:
+        """校验并登记已有模型文件，不复制、不移动用户资产。"""
+        asset = self.catalog.get(asset_id)
+        if asset is None:
+            raise ModelAssetError(f"asset not in trusted catalog: {asset_id}")
+        src = Path(src)
+        if not src.is_file():
+            raise ModelAssetError(f"existing asset missing: {src}")
+        expected = asset.sha256.strip().lower()
+        if not expected or expected.startswith("replace_"):
+            raise ModelAssetError(
+                f"cannot verify {asset_id}: no verified sha256 in catalog"
+            )
+        if asset.size_bytes is not None and src.stat().st_size != asset.size_bytes:
+            raise ModelAssetError(
+                f"size mismatch for {asset_id}: expected {asset.size_bytes} bytes, "
+                f"got {src.stat().st_size}"
+            )
+        if not verify_sha256(src, expected):
+            actual = sha256_file(src)
+            raise ModelAssetError(
+                f"SHA-256 mismatch for {asset_id}: expected {expected[:12]}… "
+                f"got {actual[:12]}…; existing file NOT registered"
+            )
+        self._index_put(asset.id, src, expected, src.name)
+        return src.resolve()
 
     def _finalize_download(self, asset: TrustedAsset, part: Path) -> Path:
         if not part.is_file():

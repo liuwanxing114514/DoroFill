@@ -35,9 +35,12 @@ characters/
   "preview": "preview.webp",
   "model": {
     "base_model": "cagliostrolab/animagine-xl-4.0",
+    "base_model_revision": "PINNED_COMMIT",
     "lora_path": "lora.safetensors",
     "lora_repo": null,
-    "lora_weight_name": null,
+    "lora_weight_name": "lora.safetensors",
+    "lora_size_bytes": 123456,
+    "lora_sha256": "64_HEX_CHARACTERS",
     "trigger_token": "drx_doro",
     "default_weight": 0.85
   },
@@ -66,7 +69,8 @@ characters/
     "width": 1024,
     "height": 1024,
     "steps": 28,
-    "guidance_scale": 6.5
+    "guidance_scale": 6.5,
+    "sampler": "Euler a"
   },
   "capabilities": {
     "text_to_image": true,
@@ -84,6 +88,12 @@ characters/
       "model": null,
       "lora_reference": null
     }
+  },
+  "distribution": {
+    "status": "internal_eval_only",
+    "license_cleared": false,
+    "remote_asset_url": null,
+    "notice": "角色资产权利说明"
   }
 }
 ```
@@ -107,6 +117,8 @@ characters/
 - 本地 `lora_path` 与远程 `lora_repo` 至少配置一个，不能产生歧义。
 - Prompt 模板中只能出现允许的占位符。
 - 默认尺寸、步数和 LoRA 权重必须处于应用允许范围。
+- 正式角色包应固定基础模型 revision，并记录 LoRA 文件名、字节数和 SHA-256；本地文件与远程引用都不得绕过哈希校验。
+- `distribution` 独立声明角色资产状态；核心代码许可证不能覆盖该字段。`license_cleared=false` 时远程资产地址必须留空，不得提供一键公开下载。
 - 配置错误不能导致整个应用无法启动；应跳过问题角色并记录清晰错误。
 
 ## 6. UI 行为

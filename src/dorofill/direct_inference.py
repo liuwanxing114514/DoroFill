@@ -1,7 +1,7 @@
 """Direct local SDXL inference through the already-installed sd-scripts runtime.
 
 This backend is intentionally narrow: it is a workstation bridge for the frozen
-M1 Animagine XL 4.0 + LoRA pair.  It does not download, copy, or mutate model
+M4 Animagine XL 4.0 + 1500-step LoRA pair. It does not download, copy, or mutate model
 files, and it keeps the existing ComfyUI/cloud backends untouched.
 """
 

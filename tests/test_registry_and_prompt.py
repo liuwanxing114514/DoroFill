@@ -41,6 +41,19 @@ def test_discover_two_characters_without_hardcoding(registry: CharacterRegistry)
     )
 
 
+def test_doro_v1_release_metadata_is_pinned(registry: CharacterRegistry) -> None:
+    doro = registry.get("doro")
+    assert doro.model.base_model_revision == "2b7c1b397761bf5bd3cc42e5b39ec99314a75a96"
+    assert doro.model.lora_path == "doro_m4_v1_rank16_step1500.safetensors"
+    assert doro.model.lora_size_bytes == 85_439_124
+    assert doro.model.lora_sha256 == "d7366dabecc111aff074e44d264d326f9e0b5f3a79198ee93e1399d54e40c1c0"
+    assert doro.model.trigger_token == "drx_doro"
+    assert doro.model.default_weight == 0.85
+    assert doro.defaults.sampler == "Euler a"
+    assert doro.distribution.status == "internal_eval_only"
+    assert doro.distribution.license_cleared is False
+
+
 def test_prompt_builder_uses_character_config(registry: CharacterRegistry) -> None:
     doro = registry.get("doro")
     built = PromptBuilder.build(

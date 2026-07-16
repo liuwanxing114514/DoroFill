@@ -1,4 +1,4 @@
-"""Single-command local UI and one-shot smoke entry for the frozen M1 LoRA."""
+"""Single-command local UI and one-shot smoke entry for the frozen M4 LoRA."""
 
 from __future__ import annotations
 
@@ -22,8 +22,8 @@ DEFAULT_BASE_MODEL = Path(
     r"\animagine-xl-4.0.safetensors"
 )
 DEFAULT_LORA = REPO_ROOT / (
-    r"data\doro\train\m1_validation\outputs\animagine_xl4_rank16_1000"
-    r"\doro_m1_animagine_xl4_rank16_step1000-step00001000.safetensors"
+    r"data\doro\train\m4_v1_training_runs\v1_20260716_r1_frozen_retry2"
+    r"\animagine_xl4_rank16_1500\doro_m4_v1_rank16_step1500.safetensors"
 )
 DEFAULT_OUTPUT = REPO_ROOT / "outputs" / "direct_inference"
 
@@ -92,7 +92,7 @@ def build_ui(backend: SdScriptsDirectBackend):
     with gr.Blocks(title="Doro 本地 LoRA 推理") as app:
         gr.Markdown(
             "# Doro 本地 LoRA 推理\n"
-            "使用现有 Animagine XL 4.0 + M1 1000-step LoRA；"
+            "使用现有 Animagine XL 4.0 + M4 冻结 1500-step LoRA；"
             "自动注入唯一触发词 `drx_doro`。一次只生成一张，输出无水印。"
         )
         with gr.Row():
@@ -126,7 +126,7 @@ def build_ui(backend: SdScriptsDirectBackend):
 
 
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Doro frozen-M1 direct local inference")
+    p = argparse.ArgumentParser(description="Doro frozen-M4 direct local inference")
     p.add_argument("--one-shot", action="store_true", help="生成一张后退出，不启动 UI")
     p.add_argument("--prompt", default="happy expression, waving, full body, simple white background, 2d anime illustration")
     p.add_argument("--negative-prompt", default=DEFAULT_NEGATIVE_PROMPT)

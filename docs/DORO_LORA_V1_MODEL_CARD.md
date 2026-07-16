@@ -2,7 +2,7 @@
 
 ## Model summary
 
-- Status: selected V1 release candidate; maintainer approved this public upload on 2026-07-16.
+- Status: selected V1 technical candidate; `internal_eval_only`, `license_cleared=false`.
 - Trigger: `drx_doro`.
 - Selected checkpoint: 1500 steps.
 - File size: 85,439,124 bytes.
@@ -37,7 +37,7 @@ It is not an official character asset and must not be represented as official, l
 - dHash-256 near duplicates at distance ≤18: 0.
 - Train/test source-family overlap: 0.
 - Caption/trigger compliance: 90/90.
-- Distribution state: maintainer-approved public repository release on 2026-07-16; unofficial and non-commercial.
+- Distribution state: internal evaluation only; no public distribution clearance.
 
 ## Training configuration
 
@@ -71,4 +71,4 @@ The review is a model-assisted visual baseline; the human maintainer retains fin
 
 ## Distribution boundary
 
-The LoRA, base model, training/test images, generated evaluations, latents, NPZ files, and raw logs must not be committed to normal Git history. This Model Card does not grant rights to Doro or to any underlying source material.
+The LoRA, base model, training/test images, generated evaluations, latents, NPZ files, and raw logs must not be committed to normal Git history. Public upload or redistribution is not cleared. This Model Card does not grant rights to Doro or to any underlying source material.

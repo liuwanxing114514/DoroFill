@@ -50,6 +50,7 @@ class TrustedAsset(BaseModel):
     license: str = ""
     canonical_url: str = ""
     required_space_bytes: int = 0
+    size_bytes: int | None = None
     sources: list[AssetSource] = Field(default_factory=list)
     sha256: str
 

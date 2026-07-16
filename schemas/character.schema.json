@@ -119,9 +119,49 @@
           "default": 6.5,
           "title": "Guidance Scale",
           "type": "number"
+        },
+        "sampler": {
+          "default": "Euler a",
+          "title": "Sampler",
+          "type": "string"
         }
       },
       "title": "DefaultsConfig",
+      "type": "object"
+    },
+    "DistributionConfig": {
+      "additionalProperties": false,
+      "description": "角色资产的权利/分发状态；与核心代码许可证严格分离。",
+      "properties": {
+        "status": {
+          "default": "internal_eval_only",
+          "title": "Status",
+          "type": "string"
+        },
+        "license_cleared": {
+          "default": false,
+          "title": "License Cleared",
+          "type": "boolean"
+        },
+        "remote_asset_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Remote Asset Url"
+        },
+        "notice": {
+          "default": "",
+          "title": "Notice",
+          "type": "string"
+        }
+      },
+      "title": "DistributionConfig",
       "type": "object"
     },
     "LocalComfyUIBackend": {
@@ -156,6 +196,18 @@
         "base_model": {
           "title": "Base Model",
           "type": "string"
+        },
+        "base_model_revision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Model Revision"
         },
         "lora_path": {
           "anyOf": [
@@ -192,6 +244,30 @@
           ],
           "default": null,
           "title": "Lora Weight Name"
+        },
+        "lora_size_bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lora Size Bytes"
+        },
+        "lora_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lora Sha256"
         },
         "trigger_token": {
           "title": "Trigger Token",
@@ -307,6 +383,9 @@
     },
     "backends": {
       "$ref": "#/$defs/BackendsConfig"
+    },
+    "distribution": {
+      "$ref": "#/$defs/DistributionConfig"
     },
     "package_dir": {
       "anyOf": [

@@ -135,7 +135,11 @@ def test_capability_ready_with_mocked_client(
         "list_checkpoints",
         lambda: ["animagine-xl-4.0.safetensors"],
     )
-    monkeypatch.setattr(client, "list_loras", lambda: ["lora.safetensors"])
+    monkeypatch.setattr(
+        client,
+        "list_loras",
+        lambda: ["doro_m4_v1_rank16_step1500.safetensors"],
+    )
 
     checker = CapabilityChecker(client, REPO_ROOT)
     report = checker.check_character(doro, require_lora_file=True)
