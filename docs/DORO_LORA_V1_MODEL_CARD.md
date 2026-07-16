@@ -2,7 +2,7 @@
 
 ## Model summary
 
-- Status: selected internal V1 candidate; public distribution rights not yet cleared.
+- Status: selected V1 release candidate; maintainer approved this public upload on 2026-07-16.
 - Trigger: `drx_doro`.
 - Selected checkpoint: 1500 steps.
 - File size: 85,439,124 bytes.
@@ -13,9 +13,9 @@
 
 ## Intended use
 
-This model is an unofficial, non-commercial fan experiment for generating static Doro-style reaction images. It is intended for local internal evaluation and integration testing of the Doro expression generator.
+This model is an unofficial, non-commercial fan experiment for generating static Doro-style reaction images. It is intended for local evaluation and integration testing of the Doro expression generator.
 
-It is not an official character asset and must not be represented as official, licensed, or authorized. Public redistribution remains blocked until the separate rights review is complete.
+It is not an official character asset and must not be represented as official, licensed, or authorized. The maintainer's approval covers this repository release only and is not a grant of rights to Doro or any underlying source material.
 
 ## Recommended inference
 
@@ -37,7 +37,7 @@ It is not an official character asset and must not be represented as official, l
 - dHash-256 near duplicates at distance ≤18: 0.
 - Train/test source-family overlap: 0.
 - Caption/trigger compliance: 90/90.
-- Rights state: `internal_eval_only`; `license_cleared=false`.
+- Distribution state: maintainer-approved public repository release on 2026-07-16; unofficial and non-commercial.
 
 ## Training configuration
 
