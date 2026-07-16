@@ -33,4 +33,4 @@ __all__ = [
     "normalize_user_input",
 ]
 
-__version__ = "0.4.0"
+__version__ = "0.6.5"

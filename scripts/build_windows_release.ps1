@@ -23,7 +23,7 @@ if (-not (Test-Path -LiteralPath $BuildPython)) {
 & $BuildPython -m pip install --disable-pip-version-check -U pip
 & $BuildPython -m pip install --disable-pip-version-check -e $Repo pyinstaller
 
-$Work = Join-Path $Repo "build\windows"
+$Work = Join-Path $Repo "build\windows\m65"
 $PyDist = Join-Path $Work "pyinstaller-dist"
 $PyWork = Join-Path $Work "pyinstaller-work"
 $Stage = Join-Path $Work "stage\DoroFill"
@@ -32,7 +32,7 @@ if (Test-Path -LiteralPath $Stage) {
     if (-not $ResolvedStage.StartsWith($Work, [System.StringComparison]::OrdinalIgnoreCase)) { throw "Unsafe stage path: $ResolvedStage" }
     Remove-Item -LiteralPath $ResolvedStage -Recurse -Force
 }
-New-Item -ItemType Directory -Force -Path $Work, $Stage, (Join-Path $Repo "release") | Out-Null
+New-Item -ItemType Directory -Force -Path $Work, $Stage, (Join-Path $Repo "release\m65") | Out-Null
 
 & $BuildPython -m PyInstaller --noconfirm --clean --windowed --onedir `
     --name DoroFill --paths (Join-Path $Repo "src") `
@@ -61,11 +61,13 @@ New-Item -ItemType Directory -Force -Path `
     (Join-Path $Stage "state"), (Join-Path $Stage "logs"), (Join-Path $Stage "outputs") | Out-Null
 Copy-Item -LiteralPath (Join-Path $Repo "config\model_catalog.json") -Destination (Join-Path $Stage "resources\config") -Force
 Copy-Item -LiteralPath (Join-Path $Repo "config\export.json") -Destination (Join-Path $Stage "resources\config") -Force
+Copy-Item -LiteralPath (Join-Path $Repo "config\hardware_compatibility.json") -Destination (Join-Path $Stage "resources\config") -Force
+Copy-Item -LiteralPath (Join-Path $Repo "config\sdcpp_runtime.json") -Destination (Join-Path $Stage "resources\config") -Force
 Copy-Item -LiteralPath (Join-Path $Repo "workflows\sdxl_lora.json") -Destination (Join-Path $Stage "resources\workflows") -Force
 Copy-Item -LiteralPath (Join-Path $Repo "schemas\character.schema.json") -Destination (Join-Path $Stage "resources\schemas") -Force
 Copy-Item -LiteralPath (Join-Path $Repo "characters\doro\character.json") -Destination (Join-Path $Stage "characters\builtin\doro") -Force
 Copy-Item -LiteralPath $Lora.FullName -Destination (Join-Path $Stage "models\loras\doro_m4_v1_rank16_step1500.safetensors") -Force
-Set-Content -LiteralPath (Join-Path $Stage ".dorofill-install-root") -Value "DoroFill 0.6.0" -Encoding UTF8
+Set-Content -LiteralPath (Join-Path $Stage ".dorofill-install-root") -Value "DoroFill 0.6.5" -Encoding UTF8
 
 & $BuildPython (Join-Path $Repo "scripts\audit_windows_release.py") $Stage --report (Join-Path $Work "content-audit.json")
 if ($LASTEXITCODE -ne 0) { throw "Release content audit failed" }
@@ -77,6 +79,7 @@ if ($SignToolPath -and $Certificate) {
 
 if (-not $IsccPath) {
     $Candidates = @(
+        (Join-Path $Repo ".tools\innosetup6\ISCC.exe"),
         "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
         "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
         "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
@@ -87,7 +90,7 @@ if (-not $IsccPath -or -not (Test-Path -LiteralPath $IsccPath)) { throw "Inno Se
 & $IsccPath (Join-Path $Repo "installer\DoroFill.iss")
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed" }
 
-$Setup = Join-Path $Repo "release\DoroFill-Setup.exe"
+$Setup = Join-Path $Repo "release\m65\DoroFill-Setup.exe"
 if ($SignToolPath -and $Certificate) {
     & $SignToolPath sign /fd SHA256 /f $Certificate /p $CertificatePassword /tr http://timestamp.digicert.com /td SHA256 $Setup
     & $SignToolPath verify /pa /v $Setup

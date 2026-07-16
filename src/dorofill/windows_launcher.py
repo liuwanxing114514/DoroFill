@@ -116,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
             export_config_path=resource_root / "config" / "export.json",
             history_root=layout.outputs / "history",
             resource_root=resource_root,
+            hardware_compatibility_path=resource_root / "config" / "hardware_compatibility.json",
         )
         demo.queue(default_concurrency_limit=1)
         demo.launch(

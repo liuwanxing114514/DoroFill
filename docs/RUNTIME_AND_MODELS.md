@@ -208,3 +208,14 @@ Windows 原生 ROCm 训练兼容性仍需以实际脚本验证。稳定训练优
 - Doro V1 在可信清单中只有大小与 SHA-256，没有公开下载源，因此不进入一键下载；可用 `ModelManager.register_existing()` 校验并登记现有文件且不复制。
 - SHA 不符时拒绝登记/导入；缺模型时只给出安装、手动导入或 ComfyUI 路径指引。
 - CPU 或无 GPU 环境不得选择本地 SDXL 作为可用后端；可以使用 CPU 演示入口或角色明确支持的 BYOK 云后端。
+
+## 11. M6.5 Windows 后端 preflight
+
+- 外部 ComfyUI 完全就绪时优先，即使 DoroFill 自身没有 torch/GPU runtime，也显示“由外部 ComfyUI 提供 GPU 后端”。
+- CUDA、Intel XPU、AMD ROCm/HIP 必须同时匹配硬件、PyTorch runtime 和小张量分配；检测阶段不加载完整模型。
+- Intel Arc 的 XPU 优先于 Vulkan；Intel 核显的共享内存不当作独立显存，也不会据此自动推荐 SDXL。
+- AMD 设备存在但 HIP 不可用时状态为 `setup_required`，明确提醒 Windows 下并非所有 AMD 卡都支持当前 ROCm 组合。
+- CPU 只提供配置、Prompt、样图、加字与 PNG/GIF/ZIP，不自动运行 SDXL。
+- BYOK 只复用 Hugging Face 适配器；角色缺少云端 LoRA 映射时为 `unsupported`，不退化成普通生成。
+
+Vulkan 后端 ID 为 `local_sdcpp_vulkan`。上游固定为 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) commit `a8a91b24cdf18a3e415d7f2a28f69b5be8a17700`，MIT。M6.5 没有审计并信任任何预编译 Windows Vulkan 包，因此 canonical binary URL、大小和 SHA 留空并明确采用“独立环境从固定 commit 构建”；二进制不得进入 Git。调用始终使用参数数组和 `shell=False`，支持中文/空格路径，复用现有 safetensors checkpoint/LoRA，不做 GGUF 转换。状态保持 experimental/available_unverified。

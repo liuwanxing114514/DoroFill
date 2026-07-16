@@ -93,3 +93,9 @@
 决定：以 `public_noncommercial_distribution / license_cleared=true` 分发冻结的 1500-step Doro V1 LoRA，仅用于本次非官方、非商业 Windows x64 发布。普通 Git 仍不提交权重。
 
 边界：该批准不代表 Doro 官方授权，也不覆盖 Animagine 基础模型、训练/测试素材或其他角色包。基础模型由用户在确认上游许可证后本地导入或登记。
+
+## 2026-07-16：M6.5 采用事实采集、preflight 与保守推荐分层
+
+决定：硬件枚举不直接产生“支持”结论；候选后端使用统一状态和稳定错误码。未知硬件默认未验证，Vulkan 固定实验性。只有项目实际确认的 RX 9070 XT + ROCm/HIP 组合进入版本化兼容记录。
+
+原因：当前没有 NVIDIA、Intel Arc、Intel 核显 Vulkan、旧 AMD 或 Win10 GPU 实体机，不能用逻辑测试伪造全面兼容结果。安装器默认简体中文，诊断 JSON 只由用户复制且不自动上传。

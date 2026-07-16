@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "upstream": "https://github.com/leejet/stable-diffusion.cpp",
+  "commit": "a8a91b24cdf18a3e415d7f2a28f69b5be8a17700",
+  "license": "MIT",
+  "binary": {
+    "distribution": "build_from_source",
+    "canonical_url": null,
+    "size_bytes": null,
+    "sha256": null,
+    "reason": "No project-audited prebuilt Windows Vulkan binary is trusted for M6.5. Build this fixed commit in an isolated environment; binaries must not enter Git."
+  },
+  "model_policy": "Use the existing safetensors checkpoint and LoRA directly; do not convert to GGUF.",
+  "status": "experimental"
+}

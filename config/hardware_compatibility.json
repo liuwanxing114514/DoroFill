@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "policy": "Only project-confirmed combinations are verified; unknown devices remain unverified.",
+  "records": [
+    {
+      "os": "Windows 11 x64",
+      "builds": ["23H2", "24H2"],
+      "device_series": "AMD Radeon RX 9070 XT",
+      "backend": "local_rocm",
+      "validation_status": "verified",
+      "runtime_version": "PyTorch 2.9.1+rocm7.2.1 / HIP 7.2",
+      "app_version": "0.6.5",
+      "evidence": "M5 20/20 serial stability run",
+      "issues": ["This result does not generalize to other AMD GPUs or driver/runtime combinations."],
+      "recommendation": "Use the pinned tested runtime; keep other AMD combinations unverified."
+    }
+  ]
+}

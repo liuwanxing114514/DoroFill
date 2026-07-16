@@ -46,6 +46,8 @@ def main() -> int:
         if suffix in FORBIDDEN_SUFFIXES or (suffix in FORBIDDEN_MEDIA and not is_runtime):
             errors.append(f"forbidden release content: {rel}")
         lower = rel.lower()
+        if Path(rel).name.lower() in {"sd-cli.exe", "sd.exe"} or "stable-diffusion.cpp" in lower:
+            errors.append(f"forbidden Vulkan runtime binary/source: {rel}")
         if not is_runtime and any(part in lower for part in ("training", "test_images", "evaluation", "dataset", "raw_logs")):
             errors.append(f"forbidden content name: {rel}")
     expected_lora = f"models/loras/{ALLOWED_LORA}"

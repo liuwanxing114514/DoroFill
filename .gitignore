@@ -37,7 +37,11 @@ Thumbs.db
 
 # Windows release tool environments and generated artifacts.
 .build_venv/
+.tools/
 build/
 dist/
 release/
 *.spec
+*.exe
+*.msi
+*.dll

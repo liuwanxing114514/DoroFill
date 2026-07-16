@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import random
 from collections.abc import Sequence
 from pathlib import Path
@@ -23,11 +24,11 @@ from dorofill.export_config import load_export_config
 from dorofill.export_io import LocalHistoryStore, WATERMARK_ENABLED
 from dorofill.fonts import resolve_font_path
 from dorofill.generation import ASPECT_RATIOS, GenerateRequest, GenerationService
+from dorofill.hardware.service import HardwareEnvironmentService, format_report
 from dorofill.model_manager.catalog import ModelCatalog
 from dorofill.model_manager.manager import ModelManager
 from dorofill.paths import layout_for
 from dorofill.registry import CharacterRegistry
-from dorofill.runtime.detect import detect_gpu, vram_hint_for
 from dorofill.runtime.modes import RuntimeMode
 from dorofill.text_overlay import TextOverlayRequest
 
@@ -40,6 +41,7 @@ DEFAULT_CHARACTERS = RESOURCE_ROOT / "characters"
 DEFAULT_COMFY_URL = "http://127.0.0.1:8188"
 DEFAULT_CATALOG = RESOURCE_ROOT / "config" / "model_catalog.json"
 DEFAULT_EXPORT_CONFIG = RESOURCE_ROOT / "config" / "export.json"
+DEFAULT_HARDWARE_COMPATIBILITY = RESOURCE_ROOT / "config" / "hardware_compatibility.json"
 DEFAULT_DATA_ROOT = REPO_ROOT / "DoroToolData"
 DEFAULT_HISTORY_ROOT = REPO_ROOT / "outputs" / "history"
 
@@ -89,6 +91,7 @@ def build_app(
     export_config_path: Path = DEFAULT_EXPORT_CONFIG,
     history_root: Path = DEFAULT_HISTORY_ROOT,
     resource_root: Path = RESOURCE_ROOT,
+    hardware_compatibility_path: Path = DEFAULT_HARDWARE_COMPATIBILITY,
 ) -> Any:
     import gradio as gr
 
@@ -149,6 +152,13 @@ def build_app(
         if len(roots) > 1
         else None
     )
+    hardware_service = HardwareEnvironmentService(
+        install_root=data_root,
+        model_root=data_root / "models",
+        compatibility_path=hardware_compatibility_path,
+        client=client,
+        checker=service.checker,
+    )
 
     choices = _character_choices(registry)
     default_id = "doro" if "doro" in registry else registry.ids()[0]
@@ -162,22 +172,8 @@ def build_app(
         service.set_mode(mode)
         if demo_only:
             return "● CPU 配置/演示模式（不运行 SDXL）"
-        gpu = detect_gpu()
-        gpu_bit = vram_hint_for(gpu.vram_mb if gpu.available else None)
-        decision = service.route(character_id, mode=mode)
-        if mock_force:
-            return f"● 强制 mock | {gpu_bit}"
-        if decision.needs_setup:
-            steps = " → ".join(decision.setup_steps[:3]) or "见配置向导"
-            return (
-                f"● 需要配置（{mode.ui_label()}）| {decision.reason} | "
-                f"下一步: {steps} | {gpu_bit}"
-            )
-        assert decision.backend is not None
-        return (
-            f"● 将使用 {decision.backend.backend_id}（{decision.reason}）| "
-            f"{gpu_bit}"
-        )
+        # 首次页面构建不访问 WMI/torch/ComfyUI，也不加载模型。
+        return "● 尚未检测；请打开“环境与后端”并点击“重新检测”"
 
     def on_character_change(character_id: str, mode_label: str):
         pack = registry.get(character_id)
@@ -250,6 +246,28 @@ def build_app(
             flag = "可下载" if asset.is_download_ready() else "仅占位/需手动导入"
             lines.append(f"- {asset.id} ({asset.kind}): {flag}")
         return "\n".join(lines)
+
+    def detect_hardware(character_id: str, comfy: str):
+        if comfy.strip():
+            service.set_comfy_url(comfy.strip())
+        client.clear_model_cache()
+        report = hardware_service.detect(registry.get(character_id))
+        return (*format_report(report), hardware_service.json(), gr.update(choices=sorted({c.backend_id for c in report.candidates}), value=report.recommendation.backend_id if report.recommendation else "cpu_tools"), "检测完成；失败的探测器已隔离，不会阻止页面使用。")
+
+    def test_hardware_backend(backend_id: str, character_id: str):
+        message = hardware_service.test_backend(backend_id, registry.get(character_id))
+        return message, hardware_service.json()
+
+    def open_log_directory() -> str:
+        path = Path(data_root) / "logs"
+        path.mkdir(parents=True, exist_ok=True)
+        try:
+            if os.name == "nt":
+                os.startfile(path)  # type: ignore[attr-defined]
+                return "已打开日志目录"
+            return f"日志目录：{path}"
+        except Exception as exc:  # noqa: BLE001
+            return f"无法打开日志目录：{type(exc).__name__}；目录为 {path}"
 
     def on_generate(
         character_id: str,
@@ -601,6 +619,21 @@ def build_app(
             max_lines=5,
         )
 
+        with gr.Accordion("环境与后端", open=True):
+            gr.Markdown("首次启动只做轻量页面初始化。检测到显卡不等于本地推理可用；未知组合保持未验证，报告不会自动上传。")
+            environment_detect_btn = gr.Button("重新检测", variant="secondary")
+            environment_system = gr.Textbox(label="系统信息", interactive=False, lines=3)
+            environment_gpus = gr.Textbox(label="GPU 列表", interactive=False, lines=5)
+            environment_runtimes = gr.Textbox(label="运行时", interactive=False, lines=7)
+            environment_assets = gr.Textbox(label="模型与工作流", interactive=False, lines=4)
+            environment_recommendation = gr.Textbox(label="推荐、理由与风险", interactive=False, lines=12)
+            with gr.Row():
+                backend_choice = gr.Dropdown(label="手动选择后端", choices=["external_comfyui", "local_cuda", "local_xpu", "local_rocm", "local_sdcpp_vulkan", "cpu_tools", "byok_huggingface"], value="cpu_tools")
+                backend_test_btn = gr.Button("测试所选后端")
+                open_logs_btn = gr.Button("打开日志目录")
+            environment_action = gr.Textbox(label="检测 / 测试结果", interactive=False, lines=2)
+            diagnostic_report = gr.Textbox(label="脱敏诊断 JSON（可复制；不自动上传）", interactive=False, lines=14, buttons=["copy"])
+
         initial_characters, initial_models = asset_summary()
         with gr.Accordion("资产管理", open=False):
             gr.Markdown(
@@ -838,6 +871,17 @@ def build_app(
             inputs=[character, mode, comfy_box],
             outputs=[status],
         )
+        environment_detect_btn.click(
+            fn=detect_hardware,
+            inputs=[character, comfy_box],
+            outputs=[environment_system, environment_gpus, environment_runtimes, environment_assets, environment_recommendation, diagnostic_report, backend_choice, environment_action],
+        )
+        backend_test_btn.click(
+            fn=test_hardware_backend,
+            inputs=[backend_choice, character],
+            outputs=[environment_action, diagnostic_report],
+        )
+        open_logs_btn.click(fn=open_log_directory, inputs=None, outputs=[environment_action])
         save_key_btn.click(fn=on_set_key, inputs=[api_key], outputs=[key_status])
         clear_key_btn.click(
             fn=on_clear_key, inputs=None, outputs=[api_key, key_status]

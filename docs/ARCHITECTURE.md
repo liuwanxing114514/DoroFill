@@ -30,3 +30,13 @@ M6 Windows 入口通过 named mutex 保证单实例，选择本机空闲端口�
 安装根目录包含只读 `characters/builtin` 与用户 `characters/installed` 双根，内置优先。`.doropack` 使用 staging + 原子替换，禁止模型权重、路径穿越、绝对路径、符号链接和重复路径。模型索引写入 `state/`，外部登记文件只取消登记，软件管理副本经确认和根目录包含性校验后才能删除。
 
 项目不创建常驻 GPU 服务，不引入 Celery、Redis、数据库或新 BYOK 厂商。图生图、视频、ControlNet 与多 LoRA 均不属于 M6。
+
+## M6.5 硬件与后端分层
+
+`hardware.probe` 只采集事实，WMI、PyTorch、Vulkan、ComfyUI 探测各自隔离异常；共享内存不写入独立显存字段，虚拟显示设备保留但不参与推荐。`hardware.preflight` 把事实转换成 `ready / available_unverified / experimental / setup_required / unsupported / failed` 候选，再由纯函数按外部 ComfyUI、CUDA、XPU、ROCm、Vulkan、CPU 工具、角色明确 BYOK 的顺序解释推荐。
+
+外部 ComfyUI 的 `ready` 同时要求服务、`system_stats`、工作流、checkpoint、LoRA 与角色能力，不依赖 DoroFill 进程自身是否有 GPU runtime。CUDA/XPU/ROCm 只在检测阶段做小张量分配，不加载 SDXL。Vulkan 只枚举设备；完整生成只能由用户主动测试，首版不将枚举成功视为可用。
+
+“环境与后端”中的手动选择用于 preflight/实验性测试，不会把未实现或未验证的候选偷偷替换成旧生成路由。生产生成仍由具备实际适配器且角色能力完整的 ComfyUI 或现有 BYOK 执行；CPU 工具不运行 SDXL。
+
+诊断报告 schema `1.0` 只包含应用/系统、GPU、runtime、资产、推荐与最近测试；用户名、Key/Token、Prompt、图片/输出名、用户绝对路径、IP/MAC、序列号、Product ID 与稳定标识在序列化边界删除或脱敏，且没有上传代码路径。

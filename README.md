@@ -13,6 +13,8 @@ Doro V1 已批准随 Windows 安装器公开、非商业分发：`public_noncomm
 
 M6 提供 `DoroFill.exe`（PyInstaller onedir）和 per-user `DoroFill-Setup.exe`。默认安装到 `%LOCALAPPDATA%\Programs\DoroFill`，支持自定义可写目录，不需要管理员权限。应用运行本地 Gradio 服务，通过系统浏览器与托盘交互；安装器仅包含批准的 Doro V1 LoRA，不包含 Animagine 基础模型。
 
+M6.5 新增“环境与后端”页：枚举 Windows、内存/磁盘、多 GPU、ComfyUI、CUDA/XPU/ROCm 与 Vulkan，按统一状态给出可解释推荐并生成不自动上传的脱敏 JSON。首次启动不加载基础模型；Vulkan / stable-diffusion.cpp 始终标为实验性。安装向导默认使用简体中文。
+
 构建命令、签名钩子、SmartScreen 说明和验收边界见 [`docs/WINDOWS_RELEASE.md`](./docs/WINDOWS_RELEASE.md)。
 
 ## Current Policy

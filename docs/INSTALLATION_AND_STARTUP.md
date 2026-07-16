@@ -30,6 +30,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start_dorofill.ps1 -DemoOnly
 
 打开 `http://127.0.0.1:7860`。可检测配置、查看模型清单、上传本地样图、加字并导出 PNG/GIF/ZIP。
 
+Windows 安装器默认显示简体中文。启动后在“环境与后端”点击“重新检测”可查看系统、全部 GPU、runtime、资产、推荐原因/风险及脱敏诊断 JSON。首次页面启动本身不会加载 SDXL；某个探测器失败只显示稳定错误码，不阻止 CPU 工具和页面使用。
+
 本地 ComfyUI：
 
 ```powershell

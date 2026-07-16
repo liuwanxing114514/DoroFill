@@ -1,5 +1,5 @@
 #define MyAppName "DoroFill"
-#define MyAppVersion "0.6.0"
+#define MyAppVersion "0.6.5"
 #define MyAppExeName "DoroFill.exe"
 
 [Setup]
@@ -12,7 +12,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=yes
-OutputDir=..\release
+OutputDir=..\release\m65
 OutputBaseFilename=DoroFill-Setup
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -20,9 +20,13 @@ WizardStyle=modern
 UninstallDisplayIcon={app}\DoroFill.exe
 CloseApplications=yes
 RestartApplications=no
+ShowLanguageDialog=no
+
+[Languages]
+Name: "chinesesimplified"; MessagesFile: ".\third_party\ChineseSimplified.isl"
 
 [Files]
-Source: "..\build\windows\stage\DoroFill\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\build\windows\m65\stage\DoroFill\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\DoroFill"; Filename: "{app}\DoroFill.exe"; WorkingDir: "{app}"
