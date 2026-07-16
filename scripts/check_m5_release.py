@@ -1,4 +1,4 @@
-"""Read-only M5 release checks; never downloads, copies, or deletes assets."""
+"""Read-only source/Git release checks; never downloads, copies, or deletes assets."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def tracked_files() -> list[Path]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Read-only M5 release boundary check")
+    parser = argparse.ArgumentParser(description="Read-only M5/M6 release boundary check")
     parser.add_argument("--lora", type=Path, help="Optional local Doro V1 LoRA to verify")
     args = parser.parse_args()
 
@@ -43,8 +43,15 @@ def main() -> int:
     discovered = registry.load(ROOT / "characters")
     failures.extend(str(error) for error in discovered.errors)
     doro = registry.get("doro")
-    if doro.distribution.status != "internal_eval_only" or doro.distribution.license_cleared:
-        failures.append("Doro distribution boundary must remain internal_eval_only/license_cleared=false")
+    if (
+        doro.distribution.status != "public_noncommercial_distribution"
+        or not doro.distribution.license_cleared
+        or doro.distribution.remote_asset_url is not None
+    ):
+        failures.append(
+            "M6 Doro boundary must be public_noncommercial_distribution/"
+            "license_cleared=true with no remote automatic-download URL"
+        )
 
     catalog = ModelCatalog.load(ROOT / "config" / "model_catalog.json")
     lora_asset = catalog.get("doro-lora-v1")

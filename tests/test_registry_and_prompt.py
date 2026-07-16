@@ -50,8 +50,8 @@ def test_doro_v1_release_metadata_is_pinned(registry: CharacterRegistry) -> None
     assert doro.model.trigger_token == "drx_doro"
     assert doro.model.default_weight == 0.85
     assert doro.defaults.sampler == "Euler a"
-    assert doro.distribution.status == "internal_eval_only"
-    assert doro.distribution.license_cleared is False
+    assert doro.distribution.status == "public_noncommercial_distribution"
+    assert doro.distribution.license_cleared is True
 
 
 def test_prompt_builder_uses_character_config(registry: CharacterRegistry) -> None:

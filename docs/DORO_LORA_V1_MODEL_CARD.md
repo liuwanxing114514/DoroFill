@@ -2,7 +2,7 @@
 
 ## Model summary
 
-- Status: selected V1 technical candidate; `internal_eval_only`, `license_cleared=false`.
+- Status: selected V1 technical candidate; `public_noncommercial_distribution`, `license_cleared=true` for the M6 Windows installer.
 - Trigger: `drx_doro`.
 - Selected checkpoint: 1500 steps.
 - File size: 85,439,124 bytes.
@@ -71,4 +71,4 @@ The review is a model-assisted visual baseline; the human maintainer retains fin
 
 ## Distribution boundary
 
-The LoRA, base model, training/test images, generated evaluations, latents, NPZ files, and raw logs must not be committed to normal Git history. Public upload or redistribution is not cleared. This Model Card does not grant rights to Doro or to any underlying source material.
+The LoRA may be distributed only with the approved non-commercial M6 Windows installer; it must not be committed to normal Git history. The base model, training/test images, generated evaluations, latents, NPZ files, and raw logs are excluded. This Model Card does not grant rights to Doro or to any underlying source material and does not imply official authorization.

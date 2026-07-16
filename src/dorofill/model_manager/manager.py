@@ -54,8 +54,9 @@ class ModelManager:
         self.models_dir = self.data_root / "models"
         self.checkpoints_dir = self.models_dir / "checkpoints"
         self.loras_dir = self.models_dir / "loras"
-        self.downloads_dir = self.data_root / "downloads"
-        self.index_path = self.data_root / "index.json"
+        self.downloads_dir = self.data_root / "packages" / "downloads"
+        self.state_dir = self.data_root / "state"
+        self.index_path = self.state_dir / "model_index.json"
         self.downloader = downloader or DownloadManager(get_hf_token=get_hf_token)
         self._ensure_dirs()
 
@@ -64,6 +65,7 @@ class ModelManager:
             self.checkpoints_dir,
             self.loras_dir,
             self.downloads_dir,
+            self.state_dir,
         ):
             d.mkdir(parents=True, exist_ok=True)
 
@@ -110,6 +112,64 @@ class ModelManager:
         if not path.is_file():
             return None
         return path
+
+    def list_records(self) -> list[LocalAssetRecord]:
+        """Return the stable local index for the asset-management UI."""
+        return [self._load_index()[key] for key in sorted(self._load_index())]
+
+    def revalidate(self, asset_id: str) -> LocalAssetRecord:
+        index = self._load_index()
+        record = index.get(asset_id)
+        if record is None:
+            raise ModelAssetError(f"asset is not registered: {asset_id}")
+        asset = self.catalog.get(asset_id)
+        if asset is None:
+            raise ModelAssetError(f"asset not in trusted catalog: {asset_id}")
+        path = Path(record.path)
+        if not path.is_file():
+            raise ModelAssetError(f"registered file missing: {path}")
+        if asset.size_bytes is not None and path.stat().st_size != asset.size_bytes:
+            raise ModelAssetError(f"size mismatch for {asset_id}")
+        actual = sha256_file(path)
+        if actual != asset.sha256.lower():
+            raise ModelAssetError(f"SHA-256 mismatch for {asset_id}")
+        return record
+
+    def remove(
+        self,
+        asset_id: str,
+        *,
+        referenced_by: tuple[str, ...] = (),
+        confirm_delete_managed: bool = False,
+    ) -> None:
+        """Remove a managed copy or unregister an external file.
+
+        External files are never deleted. Managed files require an explicit
+        confirmation and a containment check under this install's models root.
+        """
+        if referenced_by:
+            raise ModelAssetError(
+                f"asset {asset_id} is referenced by: {', '.join(referenced_by)}"
+            )
+        index = self._load_index()
+        record = index.get(asset_id)
+        if record is None:
+            raise ModelAssetError(f"asset is not registered: {asset_id}")
+        path = Path(record.path).resolve()
+        models_root = self.models_dir.resolve()
+        managed = False
+        try:
+            path.relative_to(models_root)
+            managed = True
+        except ValueError:
+            pass
+        if managed:
+            if not confirm_delete_managed:
+                raise ModelAssetError("managed copy deletion requires confirmation")
+            if path.is_file():
+                path.unlink()
+        del index[asset_id]
+        self._save_index(index)
 
     def list_downloadable(self) -> list[TrustedAsset]:
         return self.catalog.downloadable()

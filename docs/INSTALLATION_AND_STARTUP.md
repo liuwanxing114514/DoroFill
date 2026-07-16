@@ -2,7 +2,7 @@
 
 ## 轻量边界
 
-源码安装只包含 Python 程序、角色元数据、工作流、Schema 和导出配置，不包含 Animagine XL 4.0、Doro LoRA、训练/测试/评测图片或生成输出。安装脚本不会下载模型，也不会安装或替换 PyTorch/ROCm。
+源码安装只包含 Python 程序、角色元数据、工作流、Schema 和导出配置，不包含 Animagine XL 4.0、Doro LoRA、训练/测试/评测图片或生成输出。安装脚本不会下载模型，也不会安装或替换 PyTorch/ROCm。M6 Windows 安装器另按 `WINDOWS_RELEASE.md` 包含唯一批准的 Doro LoRA，但仍不包含基础模型。
 
 要求：Windows PowerShell、Python 3.11+。GPU 推理环境与 ComfyUI 由用户独立维护。
 
@@ -46,7 +46,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start_dorofill.ps1 -DemoOnly 
 
 ## 模型与角色包
 
-Doro V1 固定为：Animagine XL 4.0 revision `2b7c1b397761bf5bd3cc42e5b39ec99314a75a96`，1500-step LoRA，85,439,124 bytes，SHA-256 `D7366DABECC111AFF074E44D264D326F9E0B5F3A79198EE93E1399D54E40C1C0`。状态为 `internal_eval_only / license_cleared=false`，没有公开下载源。
+Doro V1 固定为：Animagine XL 4.0 revision `2b7c1b397761bf5bd3cc42e5b39ec99314a75a96`，1500-step LoRA，85,439,124 bytes，SHA-256 `D7366DABECC111AFF074E44D264D326F9E0B5F3A79198EE93E1399D54E40C1C0`。状态为 `public_noncommercial_distribution / license_cleared=true`，只随批准的 M6 Windows 安装器分发，不提供自动下载源。
 
 已有 ComfyUI 用户将基础模型放在 `models/checkpoints`，LoRA 放在 `models/loras`；程序通过 ComfyUI 列表复用文件，不复制。可信清单 API 可验证并登记已有文件：
 

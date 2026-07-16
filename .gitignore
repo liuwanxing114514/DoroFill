@@ -34,3 +34,10 @@ _tmp_pytest_*/
 Thumbs.db
 .idea/
 .vscode/
+
+# Windows release tool environments and generated artifacts.
+.build_venv/
+build/
+dist/
+release/
+*.spec

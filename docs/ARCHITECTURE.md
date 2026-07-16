@@ -1,4 +1,4 @@
-# M5 架构说明
+# M5/M6 架构说明
 
 ## 组件边界
 
@@ -23,6 +23,10 @@ EnvironmentProbe -> Router -> GenerationService -> ComfyUI / BYOK
 
 ## 分发边界
 
-核心程序、基础模型、角色包三者分离。普通 Git/源码安装包不含权重。Doro V1 元数据可以随程序分发，但 LoRA 本体仍是 `internal_eval_only`。核心代码许可证不得被解释为 Doro 角色、训练数据、LoRA 或基础模型的许可证。
+核心程序、基础模型、角色包三者保持许可边界分离。普通 Git/源码安装包不含权重；M6 Windows 安装器是唯一例外，可包含已批准公开非商业分发且固定 SHA 的 Doro V1 LoRA。核心代码许可证不得被解释为 Doro 角色、训练数据、LoRA 或基础模型的许可证。
 
-项目不创建常驻 GPU 服务，不引入 Celery、Redis、数据库或新 BYOK 厂商。图生图、视频、ControlNet 与多 LoRA 均不属于 M5。
+M6 Windows 入口通过 named mutex 保证单实例，选择本机空闲端口，启动本地 Gradio 后打开系统浏览器并驻留系统托盘。冻结态资源从安装根目录解析，不依赖当前工作目录；异常进入轮转日志并弹出可读错误。
+
+安装根目录包含只读 `characters/builtin` 与用户 `characters/installed` 双根，内置优先。`.doropack` 使用 staging + 原子替换，禁止模型权重、路径穿越、绝对路径、符号链接和重复路径。模型索引写入 `state/`，外部登记文件只取消登记，软件管理副本经确认和根目录包含性校验后才能删除。
+
+项目不创建常驻 GPU 服务，不引入 Celery、Redis、数据库或新 BYOK 厂商。图生图、视频、ControlNet 与多 LoRA 均不属于 M6。

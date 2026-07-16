@@ -7,35 +7,14 @@
       "license": "openrail++",
       "canonical_url": "https://huggingface.co/cagliostrolab/animagine-xl-4.0",
       "required_space_bytes": 8000000000,
-      "sources": [
-        {
-          "adapter": "huggingface",
-          "endpoint": "https://huggingface.co",
-          "repo_id": "cagliostrolab/animagine-xl-4.0",
-          "revision": "REPLACE_WITH_PINNED_COMMIT",
-          "filename": "REPLACE_WITH_VERIFIED_FILENAME"
-        },
-        {
-          "adapter": "huggingface",
-          "endpoint": "https://hf-mirror.com",
-          "repo_id": "cagliostrolab/animagine-xl-4.0",
-          "revision": "REPLACE_WITH_PINNED_COMMIT",
-          "filename": "REPLACE_WITH_VERIFIED_FILENAME",
-          "allow_token": false
-        },
-        {
-          "adapter": "modelscope",
-          "model_id": "REPLACE_WITH_OWNED_MIRROR_ID",
-          "revision": "REPLACE_WITH_PINNED_REVISION",
-          "filename": "REPLACE_WITH_VERIFIED_FILENAME"
-        }
-      ],
-      "sha256": "REPLACE_WITH_VERIFIED_SHA256"
+      "size_bytes": 6938434056,
+      "sources": [],
+      "sha256": "1d5b43ff75b6ab598502d4c779d2fbfa3dceca51c60c3b609640a60772333916"
     },
     {
       "id": "doro-lora-v1",
       "kind": "lora",
-      "license": "internal_eval_only",
+      "license": "public_noncommercial_distribution",
       "canonical_url": "docs/DORO_LORA_V1_MODEL_CARD.md",
       "required_space_bytes": 85439124,
       "size_bytes": 85439124,

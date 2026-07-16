@@ -1,5 +1,7 @@
 # M5 最小发布检查清单
 
+> 本表记录 M5 当时的历史验收状态；M6 改变了 Doro LoRA 的安装器分发决定，当前发布以 `M6_ACCEPTANCE_REPORT.md` 和 `WINDOWS_RELEASE.md` 为准。
+
 - [x] 当前分支为 `feat/m5-packaging-docs`，工作树中没有意外资产。
 - [x] `python scripts/check_m5_release.py` 通过；普通 Git 无权重、图片、NPZ、压缩包或大型日志。
 - [x] `character.json` 固定基础模型 revision、LoRA 文件名/大小/SHA、trigger、0.85 权重、Euler a/28/CFG 6.5。

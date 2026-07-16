@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import random
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -16,12 +18,14 @@ from PIL import Image
 
 from dorofill.comfyui.client import ComfyUIClient
 from dorofill.credentials import SessionCredentialStore
+from dorofill.doropack import DoroPackManager
 from dorofill.export_config import load_export_config
 from dorofill.export_io import LocalHistoryStore, WATERMARK_ENABLED
 from dorofill.fonts import resolve_font_path
 from dorofill.generation import ASPECT_RATIOS, GenerateRequest, GenerationService
 from dorofill.model_manager.catalog import ModelCatalog
 from dorofill.model_manager.manager import ModelManager
+from dorofill.paths import layout_for
 from dorofill.registry import CharacterRegistry
 from dorofill.runtime.detect import detect_gpu, vram_hint_for
 from dorofill.runtime.modes import RuntimeMode
@@ -74,7 +78,7 @@ def _preset_choices(mapping: dict[str, str]) -> list[str]:
 
 def build_app(
     *,
-    characters_root: Path = DEFAULT_CHARACTERS,
+    characters_root: Path | Sequence[Path] = DEFAULT_CHARACTERS,
     comfy_url: str = DEFAULT_COMFY_URL,
     mock: bool = False,
     mock_force: bool = False,
@@ -84,11 +88,13 @@ def build_app(
     catalog_path: Path = DEFAULT_CATALOG,
     export_config_path: Path = DEFAULT_EXPORT_CONFIG,
     history_root: Path = DEFAULT_HISTORY_ROOT,
+    resource_root: Path = RESOURCE_ROOT,
 ) -> Any:
     import gradio as gr
 
     registry = CharacterRegistry()
-    result = registry.load(characters_root)
+    roots = [characters_root] if isinstance(characters_root, Path) else list(characters_root)
+    result = registry.load_roots(roots) if len(roots) > 1 else registry.load(roots[0])
     for err in result.errors:
         LOGGER.warning("skip character: %s", err)
     if len(registry) == 0:
@@ -101,7 +107,7 @@ def build_app(
     service = GenerationService(
         registry,
         client,
-        workflow_root=RESOURCE_ROOT,
+        workflow_root=resource_root,
         credentials=credentials,
         mock=mock,
         mock_force=bool(mock_force or demo_only),
@@ -137,6 +143,12 @@ def build_app(
             )
         except Exception as exc:  # noqa: BLE001
             LOGGER.warning("model catalog unused: %s", type(exc).__name__)
+
+    package_manager = (
+        DoroPackManager(roots[1], builtin_ids=set(registry.ids()))
+        if len(roots) > 1
+        else None
+    )
 
     choices = _character_choices(registry)
     default_id = "doro" if "doro" in registry else registry.ids()[0]
@@ -314,6 +326,94 @@ def build_app(
 
     def on_random_seed() -> int:
         return random.randint(0, 2**31 - 1)
+
+    def asset_summary() -> tuple[str, str]:
+        character_lines = []
+        for pack in registry.list_characters():
+            origin = "内置（只读）" if len(roots) > 1 and Path(pack.package_dir or "").parent == roots[0] else "用户安装"
+            character_lines.append(
+                f"{pack.id} | {pack.display_name} | {origin} | {pack.distribution.status}"
+            )
+        character_lines.extend(f"错误 | {e}" for e in registry.errors)
+        model_lines = []
+        if model_manager is not None:
+            for asset in model_manager.catalog.assets:
+                path = model_manager.resolve_path(asset.id)
+                refs = [p.id for p in registry.list_characters() if p.backends.local_comfyui and asset.id in (p.backends.local_comfyui.checkpoint_id, p.backends.local_comfyui.lora_asset_id)]
+                model_lines.append(
+                    f"{asset.id} | {asset.kind} | {'已安装' if path else '缺失'} | "
+                    f"{path or '-'} | size={asset.size_bytes or '-'} | sha={asset.sha256} | refs={','.join(refs) or '-'}"
+                )
+        return "\n".join(character_lines), "\n".join(model_lines)
+
+    def refresh_assets():
+        nonlocal choices
+        if len(roots) > 1:
+            registry.load_roots(roots)
+        choices = _character_choices(registry)
+        chars, models = asset_summary()
+        return chars, models, gr.update(choices=choices)
+
+    def install_character(package_path: str | None, confirm: bool):
+        if package_manager is None:
+            return "当前源码模式未配置用户角色目录", *refresh_assets()
+        try:
+            if not package_path:
+                raise ValueError("请选择 .doropack 文件")
+            info = package_manager.install(Path(package_path), confirm_reinstall=bool(confirm))
+            message = f"已安装 {info.character_id} {info.version}"
+        except Exception as exc:  # noqa: BLE001
+            message = f"安装失败: {exc}"
+        chars, models, dropdown = refresh_assets()
+        return message, chars, models, dropdown
+
+    def package_action(action: str, character_id: str):
+        if package_manager is None:
+            return "当前源码模式未配置用户角色目录", *refresh_assets()
+        try:
+            if action == "重新校验":
+                info = package_manager.revalidate(character_id.strip())
+                message = f"校验通过: {info.character_id} {info.version}"
+            else:
+                package_manager.uninstall(character_id.strip())
+                message = f"已卸载角色 {character_id.strip()}（未删除任何模型）"
+        except Exception as exc:  # noqa: BLE001
+            message = f"操作失败: {exc}"
+        chars, models, dropdown = refresh_assets()
+        return message, chars, models, dropdown
+
+    def model_action(action: str, asset_id: str, source_path: str | None, confirm: bool):
+        if model_manager is None:
+            return "模型清单不可用", *refresh_assets()
+        try:
+            asset_id = asset_id.strip()
+            refs = tuple(
+                p.id for p in registry.list_characters()
+                if p.backends.local_comfyui and asset_id in (
+                    p.backends.local_comfyui.checkpoint_id,
+                    p.backends.local_comfyui.lora_asset_id,
+                )
+            )
+            if action == "复制导入":
+                if not source_path:
+                    raise ValueError("请选择模型文件")
+                path = model_manager.import_file(asset_id, Path(source_path))
+                message = f"已复制导入: {path}"
+            elif action == "登记外部文件":
+                if not source_path:
+                    raise ValueError("请选择模型文件")
+                path = model_manager.register_existing(asset_id, Path(source_path))
+                message = f"已登记外部文件: {path}"
+            elif action == "重新校验":
+                model_manager.revalidate(asset_id)
+                message = f"校验通过: {asset_id}"
+            else:
+                model_manager.remove(asset_id, referenced_by=refs, confirm_delete_managed=bool(confirm))
+                message = f"已移除登记: {asset_id}"
+        except Exception as exc:  # noqa: BLE001
+            message = f"模型操作失败: {exc}"
+        chars, models, dropdown = refresh_assets()
+        return message, chars, models, dropdown
 
     def _overlay_request(
         top_text: str,
@@ -501,6 +601,57 @@ def build_app(
             max_lines=5,
         )
 
+        initial_characters, initial_models = asset_summary()
+        with gr.Accordion("资产管理", open=False):
+            gr.Markdown(
+                "角色包仅从本地 `.doropack` 安装，不连接远程角色仓库；"
+                "基础模型不会自动下载。SHA-256 只证明文件完整性，不代表发布者身份。"
+            )
+            asset_refresh_btn = gr.Button("刷新资产列表")
+            character_assets = gr.Textbox(
+                label="角色（ID | 名称 | 来源 | 状态）",
+                value=initial_characters,
+                lines=6,
+                interactive=False,
+            )
+            with gr.Row():
+                package_file = gr.File(label="本地 .doropack", file_types=[".doropack"], type="filepath")
+                package_confirm = gr.Radio(
+                    label="确认同版本重装", choices=[("否", False), ("是", True)], value=False
+                )
+                package_install_btn = gr.Button("安装 / 升级角色")
+            with gr.Row():
+                package_id = gr.Textbox(label="用户角色 ID")
+                package_action_choice = gr.Radio(
+                    label="角色操作", choices=["重新校验", "卸载"], value="重新校验"
+                )
+                package_action_btn = gr.Button("执行角色操作")
+            model_assets = gr.Textbox(
+                label="模型（ID | 类型 | 状态 | 路径 | 大小 | SHA | 引用角色）",
+                value=initial_models,
+                lines=7,
+                interactive=False,
+            )
+            with gr.Row():
+                model_asset_id = gr.Textbox(label="资产 ID")
+                model_file = gr.File(label="本地模型文件", type="filepath")
+                model_action_choice = gr.Dropdown(
+                    label="模型操作",
+                    choices=["复制导入", "登记外部文件", "重新校验", "移除"],
+                    value="重新校验",
+                )
+                model_confirm = gr.Radio(
+                    label="确认删除软件管理的副本",
+                    choices=[("否", False), ("是", True)],
+                    value=False,
+                )
+                model_action_btn = gr.Button("执行模型操作")
+            asset_message = gr.Textbox(label="资产操作结果", interactive=False)
+            gr.Markdown(
+                "缺少基础模型时：从上游权威页面确认许可证与固定 revision，"
+                "下载后在此选择“复制导入”或“登记外部文件”；不会自动下载。"
+            )
+
         with gr.Row():
             with gr.Column(scale=1):
                 character = gr.Dropdown(
@@ -657,6 +808,26 @@ def build_app(
                 cfg,
             ],
         )
+        asset_refresh_btn.click(
+            fn=refresh_assets,
+            inputs=None,
+            outputs=[character_assets, model_assets, character],
+        )
+        package_install_btn.click(
+            fn=install_character,
+            inputs=[package_file, package_confirm],
+            outputs=[asset_message, character_assets, model_assets, character],
+        )
+        package_action_btn.click(
+            fn=package_action,
+            inputs=[package_action_choice, package_id],
+            outputs=[asset_message, character_assets, model_assets, character],
+        )
+        model_action_btn.click(
+            fn=model_action,
+            inputs=[model_action_choice, model_asset_id, model_file, model_confirm],
+            outputs=[asset_message, character_assets, model_assets, character],
+        )
         mode.change(
             fn=on_mode_change,
             inputs=[mode, character],
@@ -766,6 +937,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--characters", type=Path, default=DEFAULT_CHARACTERS, help="角色包根目录"
     )
+    parser.add_argument(
+        "--install-root",
+        type=Path,
+        help="Windows 安装根目录；启用 builtin + installed 双根及安装目录资源",
+    )
+    parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    parser.add_argument("--diagnostic", action="store_true", help="打印路径与资产诊断后退出")
     parser.add_argument("--comfy-url", default=DEFAULT_COMFY_URL, help="ComfyUI 地址")
     parser.add_argument(
         "--mock",
@@ -817,8 +995,30 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--share", action="store_true")
     args = parser.parse_args(argv)
 
+    characters: Path | Sequence[Path] = args.characters
+    resource_root = RESOURCE_ROOT
+    if args.install_root:
+        layout = layout_for(args.install_root)
+        layout.ensure_writable_dirs()
+        characters = [layout.builtin_characters, layout.installed_characters]
+        resource_root = layout.root / "resources"
+        args.data_root = layout.root
+        args.catalog = resource_root / "config" / "model_catalog.json"
+        args.export_config = resource_root / "config" / "export.json"
+        args.history_root = layout.outputs / "history"
+        if args.diagnostic:
+            print(json.dumps({
+                "install_root": str(layout.root),
+                "characters": [str(p) for p in characters],
+                "catalog": str(args.catalog),
+                "models": str(layout.models),
+                "logs": str(layout.logs),
+                "outputs": str(layout.outputs),
+            }, ensure_ascii=False, indent=2))
+            return
+
     demo = build_app(
-        characters_root=args.characters,
+        characters_root=characters,
         comfy_url=args.comfy_url,
         mock=bool(args.mock or args.mock_force),
         mock_force=bool(args.mock_force),
@@ -828,9 +1028,15 @@ def main(argv: list[str] | None = None) -> None:
         catalog_path=args.catalog,
         export_config_path=args.export_config,
         history_root=args.history_root,
+        resource_root=resource_root,
     )
     demo.queue(default_concurrency_limit=1)
-    demo.launch(server_name=args.host, server_port=args.port, share=args.share)
+    demo.launch(
+        server_name=args.host,
+        server_port=args.port,
+        share=args.share,
+        inbrowser=not args.no_browser,
+    )
 
 
 if __name__ == "__main__":

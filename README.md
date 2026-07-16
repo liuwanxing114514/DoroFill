@@ -7,7 +7,13 @@ are in [`docs/AGENT_BRANCH_CONVENTIONS.md`](./docs/AGENT_BRANCH_CONVENTIONS.md).
 
 M5 安装与故障处理见 [`docs/INSTALLATION_AND_STARTUP.md`](./docs/INSTALLATION_AND_STARTUP.md)，架构与资产边界见 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) 和 [`docs/DATA_AND_ASSET_BOUNDARIES.md`](./docs/DATA_AND_ASSET_BOUNDARIES.md)。
 
-Doro V1 当前仅供内部评测：`internal_eval_only / license_cleared=false`。本仓库不包含基础模型、LoRA、训练/测试/评测图片或生成输出，也不提供 Doro LoRA 公开下载。
+Doro V1 已批准随 Windows 安装器公开、非商业分发：`public_noncommercial_distribution / license_cleared=true`。普通 Git 仍不包含 LoRA、基础模型、训练/测试/评测图片或生成输出；这不是官方或官方授权产品。
+
+## Windows x64 安装包
+
+M6 提供 `DoroFill.exe`（PyInstaller onedir）和 per-user `DoroFill-Setup.exe`。默认安装到 `%LOCALAPPDATA%\Programs\DoroFill`，支持自定义可写目录，不需要管理员权限。应用运行本地 Gradio 服务，通过系统浏览器与托盘交互；安装器仅包含批准的 Doro V1 LoRA，不包含 Animagine 基础模型。
+
+构建命令、签名钩子、SmartScreen 说明和验收边界见 [`docs/WINDOWS_RELEASE.md`](./docs/WINDOWS_RELEASE.md)。
 
 ## Current Policy
 

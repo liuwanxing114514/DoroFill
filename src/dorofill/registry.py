@@ -132,6 +132,33 @@ class CharacterRegistry:
         self._errors = list(result.errors)
         return result
 
+    def load_roots(self, roots: list[str | Path]) -> DiscoverResult:
+        """Load prioritized roots; earlier roots win duplicate IDs.
+
+        The Windows distribution passes builtin first and user-installed second,
+        preventing a local package from shadowing a builtin character.
+        """
+        merged = DiscoverResult()
+        for root in roots:
+            current = self.discover(root)
+            merged.errors.extend(current.errors)
+            for character_id, package in current.characters.items():
+                existing = merged.characters.get(character_id)
+                if existing is not None:
+                    merged.errors.append(
+                        CharacterPackageError(
+                            f"duplicate character id {character_id!r}; "
+                            f"keeping prioritized package from {existing.package_dir}, "
+                            f"skipping {package.package_dir}",
+                            path=str(Path(package.package_dir or root) / _CONFIG_NAME),
+                        )
+                    )
+                    continue
+                merged.characters[character_id] = package
+        self._characters = dict(merged.characters)
+        self._errors = list(merged.errors)
+        return merged
+
     @staticmethod
     def _load_one(config_path: Path, *, package_dir: Path) -> CharacterPackage:
         try:

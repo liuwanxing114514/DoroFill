@@ -87,3 +87,9 @@
 决定：M5 仅发布轻量核心程序、配置、文档与校验元数据。Doro V1 LoRA 状态固定为 `internal_eval_only`、`license_cleared=false`，不进入普通 Git、源码安装包或公开资产地址。
 
 原因：技术 checkpoint 已冻结，但角色及底层来源素材的公开分发权利尚未完成审核。技术验收与权利许可必须分开。
+
+## 2026-07-16：批准 Doro V1 随 M6 Windows 安装器公开非商业分发
+
+决定：以 `public_noncommercial_distribution / license_cleared=true` 分发冻结的 1500-step Doro V1 LoRA，仅用于本次非官方、非商业 Windows x64 发布。普通 Git 仍不提交权重。
+
+边界：该批准不代表 Doro 官方授权，也不覆盖 Animagine 基础模型、训练/测试素材或其他角色包。基础模型由用户在确认上游许可证后本地导入或登记。

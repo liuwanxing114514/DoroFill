@@ -61,9 +61,9 @@
     }
   },
   "distribution": {
-    "status": "internal_eval_only",
-    "license_cleared": false,
+    "status": "public_noncommercial_distribution",
+    "license_cleared": true,
     "remote_asset_url": null,
-    "notice": "非官方、非商业内部评测资产；当前未完成公开分发权利审核。"
+    "notice": "非官方、非商业粉丝项目资产；已批准随本次 Windows 安装器公开非商业分发，不代表 Doro 官方授权。"
   }
 }
