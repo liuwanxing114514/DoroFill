@@ -3,6 +3,10 @@ data/
 docs/assets/
 DoroToolData/
 
+# Local runtime / acceptance artifacts (never commit).
+logs/
+state/
+
 # Generated model files and outputs.
 outputs/
 *.safetensors
@@ -18,6 +22,11 @@ outputs/
 *.gif
 *.mp4
 *.zip
+
+# Product branding source assets (installer / shortcuts).
+!assets/branding/
+!assets/branding/**/*.png
+!assets/branding/**/*.ico
 
 # Python and local environment files.
 __pycache__/

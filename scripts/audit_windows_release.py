@@ -43,7 +43,10 @@ def main() -> int:
             if path.name != ALLOWED_LORA or sha != ALLOWED_LORA_SHA or size != 85_439_124:
                 errors.append(f"unapproved model weight: {rel}")
         is_runtime = rel.startswith("_internal/")
-        if suffix in FORBIDDEN_SUFFIXES or (suffix in FORBIDDEN_MEDIA and not is_runtime):
+        is_branding = rel.startswith("resources/branding/") and suffix in {".png", ".ico"}
+        if suffix in FORBIDDEN_SUFFIXES or (
+            suffix in FORBIDDEN_MEDIA and not is_runtime and not is_branding
+        ):
             errors.append(f"forbidden release content: {rel}")
         lower = rel.lower()
         if Path(rel).name.lower() in {"sd-cli.exe", "sd.exe"} or "stable-diffusion.cpp" in lower:
