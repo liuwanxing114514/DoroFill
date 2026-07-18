@@ -424,8 +424,16 @@ def main(argv: list[str] | None = None) -> int:
             if value not in values:
                 values.append(value)
         os.environ[name] = ",".join(values)
-    layout.ensure_writable_dirs()
-    log_path = layout.logs / "dorofill.log"
+    from dorofill.persistence.paths import resolve_user_data_paths
+
+    user_paths = resolve_user_data_paths()
+    user_paths.ensure_dirs()
+    # Prefer user-data logs; keep install layout dirs for models only when writable.
+    try:
+        layout.ensure_writable_dirs()
+    except OSError:
+        pass
+    log_path = user_paths.logs / "dorofill.log"
     if sys.stdout is None:
         sys.stdout = log_path.open("a", encoding="utf-8", buffering=1)
     if sys.stderr is None:
@@ -440,6 +448,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({
             "install_root": str(layout.root),
             "writable": os.access(layout.root, os.W_OK),
+            "user_data": str(user_paths.root),
+            "user_db": str(user_paths.user_db),
+            "cache_db": str(user_paths.cache_db),
+            "builtin_db": str(layout.root / "resources" / "builtin.db"),
             "builtin_characters": str(layout.builtin_characters),
             "installed_characters": str(layout.installed_characters),
             "models": str(layout.models),
@@ -465,29 +477,31 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         frozen_or_install = bool(getattr(sys, "frozen", False) or args.install_root)
+        data_root = user_paths.root
+        history_root = user_paths.history
         if frozen_or_install:
-            characters_root = [layout.builtin_characters, layout.installed_characters]
+            characters_root = layout.builtin_characters
+            if not any(Path(characters_root).glob("*/character.json")):
+                characters_root = RESOURCE_ROOT / "characters"
             resource_root = layout.root / "resources"
-            data_root = layout.root
             catalog_path = resource_root / "config" / "model_catalog.json"
             export_config_path = resource_root / "config" / "export.json"
             hardware_path = resource_root / "config" / "hardware_compatibility.json"
         else:
             characters_root = RESOURCE_ROOT / "characters"
             resource_root = RESOURCE_ROOT
-            data_root = layout.root / "DoroToolData"
             catalog_path = DEFAULT_CATALOG
             export_config_path = DEFAULT_EXPORT_CONFIG
             hardware_path = DEFAULT_HARDWARE_COMPATIBILITY
         port = _free_port()
         url = f"http://127.0.0.1:{port}"
-        LOGGER.info("building app; url=%s frozen=%s", url, frozen_or_install)
+        LOGGER.info("building app; url=%s frozen=%s data_root=%s", url, frozen_or_install, data_root)
         demo = build_app(
             characters_root=characters_root,
             data_root=data_root,
             catalog_path=catalog_path,
             export_config_path=export_config_path,
-            history_root=layout.outputs / "history",
+            history_root=history_root,
             resource_root=resource_root,
             hardware_compatibility_path=hardware_path,
             mock_force=bool(args.mock_force),

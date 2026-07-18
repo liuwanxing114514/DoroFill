@@ -45,9 +45,18 @@ characters/
     "default_weight": 0.85
   },
   "prompt": {
-    "template": "{trigger}, {base_prompt}, {user_prompt}, {emotion}, {action}",
-    "base_prompt": "a small white quadrupedal chibi creature with fluffy pink hair",
-    "negative_prompt": "text, watermark, logo, malformed body, extra limbs"
+    "template": "{trigger}, {base_prompt}, {user_prompt}, {action}, {emotion}, full body, four legs",
+    "base_prompt": "a small white quadrupedal chibi creature with a pink hair tuft",
+    "negative_prompt": "text, watermark, logo, malformed body, human hands, human fingers, fingers, human arms, human legs, humanoid, bipedal, anthropomorphic body, extra arms, extra legs, extra limbs, malformed limbs, messy hair, distorted hair, fused hair, misshapen head",
+    "appearance_labels_zh": [
+      {"match": "small white", "label_zh": "白色小型生物"},
+      {"match": "pink hair tuft", "label_zh": "粉色毛簇"}
+    ],
+    "presentation_labels_zh": [
+      {"match": "full body", "category": "composition", "label_zh": "全身"},
+      {"match": "four legs", "category": "morphology", "label_zh": "四足"},
+      {"match": "four legs", "category": "morphology", "label_zh": "非人形"}
+    ]
   },
   "presets": {
     "emotions": {
@@ -58,6 +67,7 @@ characters/
       "害怕": "frightened expression"
     },
     "actions": {
+      "无指定动作": "",
       "打滚": "rolling on the ground",
       "吃饭": "eating food",
       "上班": "working in an office",
@@ -94,9 +104,18 @@ characters/
     "license_cleared": false,
     "remote_asset_url": null,
     "notice": "角色资产权利说明"
+  },
+  "matching": {
+    "aliases": ["example_alias"],
+    "filename_tokens": ["example"],
+    "trigger_words": ["drx_example"]
   }
 }
 ```
+
+可选字段 ``matching`` 供 LoRA 自动匹配：``aliases`` / ``filename_tokens`` / ``trigger_words``。
+未配置时匹配器仍可用 ``id`` 与 ``model.trigger_token``。文件名仅完整词高置信；模糊子串不得启用专属配置。
+
 
 > M2.6+：运行时本地生成使用 Diffusers（`model.lora_path` / 注入 checkpoint）。`backends.local_comfyui` 仅为遗留只读字段（逻辑 ID）；新导出可省略。
 

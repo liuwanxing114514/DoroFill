@@ -57,7 +57,8 @@ def test_prompt_builder_uses_character_config(registry: CharacterRegistry) -> No
     )
     assert built.character_id == "doro"
     assert "drx_doro" in built.positive
-    assert "fluffy pink hair" in built.positive
+    assert "pink hair tuft" in built.positive
+    assert "fluffy pink hair" not in built.positive
     assert "holding a coffee cup" in built.positive
     assert "happy expression" in built.positive
     assert "working in an office" in built.positive

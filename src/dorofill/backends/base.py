@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from PIL import Image
@@ -42,6 +43,8 @@ class BackendGenerateRequest:
     steps: int
     guidance_scale: float
     lora_weight: float
+    # Frozen absolute LoRA path from Preview; Generate must not re-resolve from DB.
+    lora_path: Path | None = None
 
 
 @runtime_checkable

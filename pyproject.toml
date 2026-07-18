@@ -33,6 +33,7 @@ packages = ["src/dorofill"]
 "config" = "dorofill/_resources/config"
 "schemas" = "dorofill/_resources/schemas"
 "assets/branding" = "dorofill/_resources/branding"
+"resources/builtin.db" = "dorofill/_resources/builtin.db"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

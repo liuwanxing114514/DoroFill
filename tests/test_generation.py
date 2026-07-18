@@ -104,14 +104,14 @@ def test_single_concurrency_lock() -> None:
     service = _service(mock_force=True)
     entered = threading.Event()
     release = threading.Event()
-    original = service._generate_unlocked
+    original = service._prepare_generate
 
     def slow(request: GenerateRequest):
         entered.set()
         release.wait(timeout=2.0)
         return original(request)
 
-    service._generate_unlocked = slow  # type: ignore[method-assign]
+    service._prepare_generate = slow  # type: ignore[method-assign]
 
     results: list[object] = []
 

@@ -100,6 +100,58 @@ class ModelConfig(BaseModel):
         return self
 
 
+_PRESENTATION_CATEGORIES = frozenset(
+    {
+        "character",
+        "scene",
+        "activity",
+        "expression",
+        "composition",
+        "morphology",
+    }
+)
+
+
+class AppearanceLabelZh(BaseModel):
+    """角色外观英文片段 → 中文展示标签（只读 presentation，不参与生成）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    match: str
+    label_zh: str
+
+    @field_validator("match", "label_zh")
+    @classmethod
+    def _nonempty(cls, value: str) -> str:
+        return _require_nonempty(value, "prompt.appearance_labels_zh item")
+
+
+class PresentationLabelZh(BaseModel):
+    """可选角色专属展示标签（构图/形态等）；未配置则不继承任何角色默认约束。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    match: str
+    category: str
+    label_zh: str
+
+    @field_validator("match", "label_zh")
+    @classmethod
+    def _nonempty(cls, value: str) -> str:
+        return _require_nonempty(value, "prompt.presentation_labels_zh item")
+
+    @field_validator("category")
+    @classmethod
+    def _known_category(cls, value: str) -> str:
+        stripped = _require_nonempty(value, "prompt.presentation_labels_zh.category")
+        if stripped not in _PRESENTATION_CATEGORIES:
+            allowed = ", ".join(sorted(_PRESENTATION_CATEGORIES))
+            raise ValueError(
+                f"prompt.presentation_labels_zh.category must be one of: {allowed}"
+            )
+        return stripped
+
+
 class PromptConfig(BaseModel):
     """Prompt 模板与角色基础描述。"""
 
@@ -108,6 +160,10 @@ class PromptConfig(BaseModel):
     template: str
     base_prompt: str
     negative_prompt: str = ""
+    # 可选：中文 Preview 外观标签；缺省空列表 = 未适配角色不继承外观约束
+    appearance_labels_zh: list[AppearanceLabelZh] = Field(default_factory=list)
+    # 可选：构图/形态等专属展示标签；缺省空列表 = 不继承四足/非人形等
+    presentation_labels_zh: list[PresentationLabelZh] = Field(default_factory=list)
 
     @field_validator("template")
     @classmethod
@@ -237,6 +293,17 @@ class BackendsConfig(BaseModel):
     cloud: CloudBackend | None = None
 
 
+class MatchingConfig(BaseModel):
+    """LoRA → 角色配置匹配声明（可选；未配置则仅靠 id / trigger_token）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    aliases: list[str] = Field(default_factory=list)
+    filename_tokens: list[str] = Field(default_factory=list)
+    # 空则匹配器回退使用 model.trigger_token
+    trigger_words: list[str] = Field(default_factory=list)
+
+
 class CharacterPackage(BaseModel):
     """一份已通过校验的角色包（对应目录下的 character.json）。"""
 
@@ -254,6 +321,7 @@ class CharacterPackage(BaseModel):
     capabilities: CapabilitiesConfig
     backends: BackendsConfig
     distribution: DistributionConfig = Field(default_factory=DistributionConfig)
+    matching: MatchingConfig = Field(default_factory=MatchingConfig)
 
     # 由注册器注入，不属于 character.json
     package_dir: str | None = Field(default=None, exclude=True)

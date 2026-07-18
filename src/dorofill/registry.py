@@ -68,6 +68,26 @@ class CharacterRegistry:
             f"unknown character_id={character_id!r}; registered: {known}"
         )
 
+    def register(self, package: CharacterPackage, *, replace: bool = True) -> None:
+        """运行期注入角色包（如通用兜底）；默认覆盖同 id。"""
+        if not replace and package.id in self._characters:
+            return
+        self._characters[package.id] = package
+
+    def load_from_snapshot(self, snapshot: object) -> None:
+        """Load DTOs from ConfigResolver snapshot (no SQL here).
+
+        ``snapshot`` is ``ResolvedConfigSnapshot`` (duck-typed to avoid cycles).
+        """
+        characters = getattr(snapshot, "characters", None)
+        if not isinstance(characters, dict):
+            raise TypeError("snapshot.characters must be a dict")
+        self._characters = dict(characters)
+        self._errors = []
+        generic = getattr(snapshot, "generic", None)
+        if generic is not None and hasattr(generic, "id"):
+            self._characters[generic.id] = generic
+
     def __contains__(self, character_id: object) -> bool:
         return isinstance(character_id, str) and character_id in self._characters
 

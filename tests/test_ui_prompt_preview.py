@@ -363,3 +363,152 @@ def test_preview_uses_prompt_builder() -> None:
         _, snapshot, built = _preview(service, form)
         assert builder.called
     assert snapshot.positive == built.positive
+
+
+def test_snapshot_carries_matched_hits_defaults() -> None:
+    service = _service(mock_force=True)
+    form = _form(
+        user_input="办公室里偷偷摸鱼",
+        emotion="开心",
+        action="无指定动作",
+    )
+    _, snapshot, built = _preview(service, form)
+    assert snapshot.matched_hits == built.matched_hits
+    assert snapshot.template_tags == built.template_tags
+    assert built.matched_hits
+    # 旧式构造仍可用
+    legacy = BuiltPrompt(positive="p", negative="n", character_id="doro")
+    assert legacy.matched_hits == ()
+    assert legacy.template_tags == ()
+
+
+def test_first_preview_presentation_not_stale() -> None:
+    """首次 Preview 后摘要即对应当前输入（无滞后一轮）。"""
+    from dorofill.app import render_prompt_presentation_outputs
+
+    service = _service(mock_force=True)
+    form = _form(
+        user_input="办公室里偷偷摸鱼",
+        emotion="开心",
+        action="无指定动作",
+    )
+    _, snapshot, built = _preview(service, form)
+    summary_md, tags_md = render_prompt_presentation_outputs(
+        display_name="Doro",
+        final_positive=built.positive,
+        final_negative=built.negative,
+        snapshot=snapshot,
+    )
+    assert "偷偷摸鱼" in summary_md
+    assert "办公室" in tags_md
+    assert "办公桌" in tags_md
+    assert "电脑显示器" in tags_md
+
+
+def test_consecutive_preview_presentation_not_lagged() -> None:
+    """连续两次不同输入 Preview，第二次 presentation 不残留上一轮。"""
+    from dorofill.app import render_prompt_presentation_outputs
+
+    service = _service(mock_force=True)
+    form_a = _form(
+        user_input="办公室里偷偷摸鱼",
+        emotion="开心",
+        action="无指定动作",
+    )
+    _, snap_a, built_a = _preview(service, form_a)
+    summary_a, _ = render_prompt_presentation_outputs(
+        display_name="Doro",
+        final_positive=built_a.positive,
+        final_negative=built_a.negative,
+        snapshot=snap_a,
+    )
+    assert "偷偷摸鱼" in summary_a
+
+    form_b = _form(
+        user_input="使用电脑工作",
+        emotion="开心",
+        action="无指定动作",
+    )
+    _, snap_b, built_b = _preview(service, form_b)
+    summary_b, tags_b = render_prompt_presentation_outputs(
+        display_name="Doro",
+        final_positive=built_b.positive,
+        final_negative=built_b.negative,
+        snapshot=snap_b,
+    )
+    assert "偷偷摸鱼" not in summary_b
+    assert "偷偷摸鱼" not in tags_b
+    assert "使用电脑工作" in tags_b or "电脑" in tags_b
+
+
+def test_manual_positive_edit_shows_neutral_notice() -> None:
+    from dorofill.app import render_prompt_presentation_outputs
+
+    service = _service(mock_force=True)
+    form = _form(
+        user_input="办公室里偷偷摸鱼",
+        emotion="开心",
+        action="无指定动作",
+    )
+    _, snapshot, built = _preview(service, form)
+    summary_md, _ = render_prompt_presentation_outputs(
+        display_name="Doro",
+        final_positive=built.positive + ", custom_edit",
+        final_negative=built.negative,
+        snapshot=snapshot,
+    )
+    assert "手动修改" in summary_md
+    assert "override" not in summary_md.casefold()
+
+
+def test_presentation_exception_falls_back_generate_still_ok() -> None:
+    """presentation 异常不影响生成链路。"""
+    from dorofill import app as app_mod
+
+    service = _service(mock=False, mock_force=False)
+    backend = _with_recording(service)
+    form = _form(
+        user_input="办公室里偷偷摸鱼",
+        emotion="开心",
+        action="无指定动作",
+    )
+    state, snapshot, built = _preview(service, form)
+
+    with patch.object(
+        app_mod,
+        "build_prompt_presentation",
+        side_effect=RuntimeError("presentation boom"),
+    ):
+        summary_md, tags_md = app_mod.render_prompt_presentation_outputs(
+            display_name="Doro",
+            final_positive=built.positive,
+            final_negative=built.negative,
+            snapshot=snapshot,
+        )
+    assert "暂时不可用" in summary_md
+
+    override = build_prompt_override_from_final_text(
+        positive=built.positive,
+        negative=built.negative,
+        snapshot=snapshot,
+    )
+    ok, _ = can_generate_from_preview(state, snapshot, _fingerprint(form))
+    assert ok
+    result = service.generate(
+        GenerateRequest(
+            character_id=form["character_id"],
+            user_input=form["user_input"],
+            emotion=form["emotion"],
+            action=form["action"],
+            seed=form["seed"],
+            aspect_ratio=form["aspect_ratio"],
+            steps=form["steps"],
+            guidance_scale=form["guidance_scale"],
+            lora_weight=form["lora_weight"],
+            prompt_override=override,
+        )
+    )
+    assert result.ok
+    assert len(backend.generate_calls) == 1
+    assert backend.generate_calls[0].prompt.positive == built.positive
+    assert tags_md  # fallback tags markdown still returned

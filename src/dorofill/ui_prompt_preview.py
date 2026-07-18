@@ -11,7 +11,9 @@ import json
 from dataclasses import dataclass
 from enum import Enum
 
+from dorofill.models import CharacterPackage
 from dorofill.prompt import BuiltPrompt
+from dorofill.prompt_types import NormalizedHit
 
 
 class PromptPreviewState(str, Enum):
@@ -55,6 +57,13 @@ class PromptPreviewSnapshot:
     user_prompt: str = ""
     user_input_raw: str = ""
     explanation: str = ""
+    matched_hits: tuple[NormalizedHit, ...] = ()
+    template_tags: tuple[str, ...] = ()
+    # Resolved character DTO frozen at Preview time (Generate must not re-resolve DB).
+    character: CharacterPackage | None = None
+    # Absolute LoRA path frozen at Preview (Generate must not re-query library/DB).
+    lora_resolved_path: str | None = None
+    lora_resolve_source: str = ""
 
 
 def prompt_preview_status_label(state: PromptPreviewState | str | None) -> str:
@@ -105,6 +114,9 @@ def create_prompt_preview_snapshot(
     height: int,
     steps: int,
     guidance_scale: float,
+    character: CharacterPackage | None = None,
+    lora_resolved_path: str | None = None,
+    lora_resolve_source: str = "",
 ) -> PromptPreviewSnapshot:
     return PromptPreviewSnapshot(
         fingerprint=fingerprint,
@@ -125,6 +137,11 @@ def create_prompt_preview_snapshot(
         user_prompt=built.user_prompt,
         user_input_raw=built.user_input_raw,
         explanation=built.explanation,
+        matched_hits=built.matched_hits,
+        template_tags=built.template_tags,
+        character=character,
+        lora_resolved_path=lora_resolved_path,
+        lora_resolve_source=lora_resolve_source or "",
     )
 
 
@@ -180,6 +197,8 @@ def build_prompt_override_from_final_text(
         user_prompt=snapshot.user_prompt,
         user_input_raw=snapshot.user_input_raw,
         explanation=snapshot.explanation,
+        matched_hits=snapshot.matched_hits,
+        template_tags=snapshot.template_tags,
     )
 
 

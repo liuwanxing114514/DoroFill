@@ -31,18 +31,44 @@ from dorofill.inference.diffusers_lora import DiffusersPaths
 from dorofill.model_manager.catalog import ModelCatalog
 from dorofill.model_manager.manager import ModelManager
 from dorofill.paths import layout_for
+from dorofill.persistence.bootstrap import bootstrap_persistence
+from dorofill.persistence.history_repo import record_generation
+from dorofill.persistence.library_roots import models_loras_dirs
+from dorofill.persistence.lora_resolve import resolve_lora_file
+from dorofill.persistence.match import LoraMatchEvidenceV2
+from dorofill.persistence.paths import is_frozen_runtime, resolve_user_data_paths
+from dorofill.persistence.settings_repo import load_settings, merge_settings
 from dorofill.registry import CharacterRegistry
 from dorofill.runtime.config_migration import (
     migrate_runtime_settings,
     strip_comfy_fields_for_save,
 )
+from dorofill.runtime.diffusers_paths_resolve import resolve_diffusers_paths
 from dorofill.runtime.local_engine import LocalEngine
 from dorofill.runtime.modes import RuntimeMode
 from dorofill.runtime.router import RouteDecision
+from dorofill.runtime.settings_store import (
+    DEFAULT_PRELOAD_MODEL_ON_STARTUP,
+    PRELOAD_MODEL_ON_STARTUP_KEY,
+    preload_enabled,
+)
 from dorofill.text_overlay import TextOverlayRequest
+from dorofill.character_match import (
+    build_match_evidence_for_lora_file,
+    format_match_status_markdown,
+)
+from dorofill.generic_character import GENERIC_CHARACTER_ID
+from dorofill.lora_metadata import read_safetensors_metadata
+from dorofill.prompt_presentation import (
+    build_prompt_presentation,
+    fallback_presentation,
+    format_prompt_summary_markdown,
+    format_prompt_tags_markdown,
+)
 from dorofill.ui_builtin_assets import (
     build_builtin_asset_rows,
     format_builtin_asset_status_html,
+    resolve_character_lora_asset,
 )
 from dorofill.ui_local_engine import validate_ui_lora_weight_for_engine
 from dorofill.ui_prompt_preview import (
@@ -73,8 +99,8 @@ DEFAULT_CHARACTERS = RESOURCE_ROOT / "characters"
 DEFAULT_CATALOG = RESOURCE_ROOT / "config" / "model_catalog.json"
 DEFAULT_EXPORT_CONFIG = RESOURCE_ROOT / "config" / "export.json"
 DEFAULT_HARDWARE_COMPATIBILITY = RESOURCE_ROOT / "config" / "hardware_compatibility.json"
-DEFAULT_DATA_ROOT = REPO_ROOT / "DoroToolData"
-DEFAULT_HISTORY_ROOT = REPO_ROOT / "outputs" / "history"
+DEFAULT_DATA_ROOT = resolve_user_data_paths().root
+DEFAULT_HISTORY_ROOT = DEFAULT_DATA_ROOT / "history"
 
 DEMO_ONLY_NOTICE = (
     "**CPU 配置/演示模式**：不会运行或模拟 SDXL，生成按钮已禁用。"
@@ -932,13 +958,33 @@ KEY_NOTICE_PUBLIC = "公共页：Key 会经过本服务端再转发；请用可�
 
 
 def _character_choices(registry: CharacterRegistry) -> list[tuple[str, str]]:
+    choices = [
+        (f"{c.display_name} ({c.id})", c.id)
+        for c in registry.list_characters()
+        if c.id != GENERIC_CHARACTER_ID
+    ]
+    choices.append(("通用（未识别专属配置）", GENERIC_CHARACTER_ID))
+    return choices
+
+
+def _matchable_characters(registry: CharacterRegistry) -> list:
     return [
-        (f"{c.display_name} ({c.id})", c.id) for c in registry.list_characters()
+        c for c in registry.list_characters() if c.id != GENERIC_CHARACTER_ID
     ]
 
 
 def _preset_choices(mapping: dict[str, str]) -> list[str]:
     return list(mapping.keys())
+
+
+def _default_action_choice(actions: list[str]) -> str | None:
+    """动作控件默认选「无指定动作」，绝不默认具体动作首项。"""
+    if not actions:
+        return None
+    for key in ("无指定动作", "无", "None", "none"):
+        if key in actions:
+            return key
+    return None
 
 
 def pack_generate_ui_outputs(
@@ -955,6 +1001,56 @@ def pack_generate_ui_outputs(
     """
     out_image = last_image if (keep_last_on_empty and image is None) else image
     return out_image, message, out_image, history_images
+
+
+def character_presentation_label_tuples(
+    character: Any,
+) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str, str], ...]]:
+    """从角色包读取可选外观/展示标签；未配置则为空（不继承 Doro 约束）。"""
+    appearance = tuple(
+        (item.match, item.label_zh)
+        for item in getattr(character.prompt, "appearance_labels_zh", ()) or ()
+    )
+    presentation = tuple(
+        (item.match, item.category, item.label_zh)
+        for item in getattr(character.prompt, "presentation_labels_zh", ()) or ()
+    )
+    return appearance, presentation
+
+
+def render_prompt_presentation_outputs(
+    *,
+    display_name: str,
+    final_positive: str,
+    final_negative: str,
+    snapshot: PromptPreviewSnapshot | None,
+    appearance_labels: tuple[tuple[str, str], ...] = (),
+    presentation_labels: tuple[tuple[str, str, str], ...] = (),
+) -> tuple[str, str]:
+    """UI 边界：组装中文摘要/标签 Markdown；异常时降级，不抛到 Preview/Generate。"""
+    try:
+        has_preview = snapshot is not None
+        presentation = build_prompt_presentation(
+            display_name=display_name or "",
+            final_positive=final_positive or "",
+            final_negative=final_negative or "",
+            snapshot_positive=None if snapshot is None else snapshot.positive,
+            snapshot_negative=None if snapshot is None else snapshot.negative,
+            matched_hits=() if snapshot is None else snapshot.matched_hits,
+            template_tags=() if snapshot is None else snapshot.template_tags,
+            emotion_key=None if snapshot is None else snapshot.emotion_key,
+            action_key=None if snapshot is None else snapshot.action_key,
+            appearance_labels=appearance_labels,
+            presentation_labels=presentation_labels,
+            has_preview=has_preview,
+        )
+    except Exception:
+        LOGGER.exception("prompt presentation failed; using fallback")
+        presentation = fallback_presentation()
+    return (
+        format_prompt_summary_markdown(presentation),
+        format_prompt_tags_markdown(presentation.tags_zh),
+    )
 
 
 def build_app(
@@ -976,52 +1072,128 @@ def build_app(
 
     roots = [characters_root] if isinstance(characters_root, Path) else list(characters_root)
     primary_characters_root = Path(roots[0])
-    if len(roots) > 1:
-        user_characters_root = Path(roots[1])
-    else:
-        user_characters_root = Path(data_root) / "characters" / "installed"
-    user_characters_root.mkdir(parents=True, exist_ok=True)
-    models_loras_dir = Path(data_root) / "models" / "loras"
-    models_checkpoints_dir = Path(data_root) / "models" / "checkpoints"
-    models_loras_dir.mkdir(parents=True, exist_ok=True)
-    models_checkpoints_dir.mkdir(parents=True, exist_ok=True)
+    # Prefer repo/install characters dir that actually contains character.json sources
+    characters_source = primary_characters_root
+    has_json = characters_source.is_dir() and any(
+        characters_source.glob("*/character.json")
+    )
+    if not has_json:
+        alt = REPO_ROOT / "characters"
+        if alt.is_dir() and any(alt.glob("*/character.json")):
+            characters_source = alt
 
-    registry = CharacterRegistry()
-    result = registry.load_roots([primary_characters_root, user_characters_root])
-    for err in result.errors:
-        LOGGER.warning("skip character: %s", err)
-    if len(registry) == 0:
+    legacy_root = REPO_ROOT / "DoroToolData"
+    persistence = bootstrap_persistence(
+        user_data=Path(data_root),
+        characters_source=characters_source,
+        legacy_data_root=legacy_root if legacy_root.is_dir() else None,
+        release=is_frozen_runtime(),
+        library_root_candidates=[
+            legacy_root / "models",
+            REPO_ROOT / "models",
+            Path(data_root) / "models",
+        ],
+    )
+    registry = persistence.registry
+    config_snapshot = persistence.snapshot
+    if len([c for c in registry.ids() if c != GENERIC_CHARACTER_ID]) == 0:
         raise RuntimeError(
-            f"no valid characters under {characters_root}; fix character.json first"
+            "no valid characters in builtin.db; run scripts/build_builtin_db.py "
+            "(dev) or ship resources/builtin.db (release)"
         )
+    if persistence.safe_mode:
+        LOGGER.error("persistence safe mode: %s", persistence.safe_mode_message)
+
+    # Models stay under library_roots (e.g. DoroToolData/models or install models).
+    # Do not force-create or migrate weights into %LOCALAPPDATA%.
+    effective_data_root = (
+        persistence.models_data_root
+        if persistence.models_data_root is not None
+        else (legacy_root if legacy_root.is_dir() else persistence.user_paths.root)
+    )
+    if (effective_data_root / "models").is_dir():
+        models_base = effective_data_root / "models"
+    elif (effective_data_root / "loras").is_dir() or (
+        effective_data_root / "checkpoints"
+    ).is_dir():
+        models_base = effective_data_root
+    else:
+        models_base = effective_data_root / "models"
+    models_loras_dir = models_base / "loras"
+    models_checkpoints_dir = models_base / "checkpoints"
+    lora_search_dirs = models_loras_dirs(persistence.library_roots)
+    if models_loras_dir not in lora_search_dirs:
+        lora_search_dirs = [*lora_search_dirs, models_loras_dir]
+
+    effective_history_root = Path(history_root)
+    if history_root == DEFAULT_HISTORY_ROOT or not Path(history_root).exists():
+        effective_history_root = persistence.user_paths.history
+    effective_history_root.mkdir(parents=True, exist_ok=True)
 
     credentials = SessionCredentialStore()
-    settings_path = Path(data_root) / "state" / "runtime_settings.json"
-    settings_path.parent.mkdir(parents=True, exist_ok=True)
-    raw_settings: dict[str, Any] = {}
-    if settings_path.is_file():
-        try:
-            loaded = json.loads(settings_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                raw_settings = loaded
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            LOGGER.warning(
-                "runtime_settings load skipped: %s", type(exc).__name__
-            )
+
+    def _read_settings() -> dict[str, Any]:
+        if persistence.safe_mode:
+            return dict(persistence.memory_settings)
+        return load_settings(persistence.user_paths.user_db)
+
+    def _write_settings(
+        updates: dict[str, Any],
+        *,
+        defaults: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if persistence.safe_mode:
+            if defaults:
+                for key, value in defaults.items():
+                    persistence.memory_settings.setdefault(key, value)
+            persistence.memory_settings.update(updates)
+            cleaned = strip_comfy_fields_for_save(persistence.memory_settings)
+            persistence.memory_settings = cleaned
+            return cleaned
+        return merge_settings(
+            persistence.user_paths.user_db,
+            updates,
+            defaults=defaults,
+        )
+
+    raw_settings = _read_settings()
     migrated_settings = migrate_runtime_settings(raw_settings)
     boot_engine = LocalEngine.parse(
         migrated_settings.get("local_engine", LocalEngine.DIFFUSERS.value)
     )
-    # Persist cleaned settings immediately so new writes never keep Comfy fields.
-    cleaned_for_save = strip_comfy_fields_for_save(migrated_settings)
-    cleaned_for_save["local_engine"] = boot_engine.value
-    try:
-        settings_path.write_text(
-            json.dumps(cleaned_for_save, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
+    boot_preload = preload_enabled(migrated_settings)
+    cleaned_for_save = _write_settings(
+        {
+            "local_engine": boot_engine.value,
+            PRELOAD_MODEL_ON_STARTUP_KEY: boot_preload,
+        },
+        defaults={
+            PRELOAD_MODEL_ON_STARTUP_KEY: DEFAULT_PRELOAD_MODEL_ON_STARTUP,
+        },
+    )
+
+    default_id_for_paths = next(
+        cid for cid in registry.ids() if cid != GENERIC_CHARACTER_ID
+    )
+    resolved = resolve_diffusers_paths(
+        data_root=effective_data_root,
+        character=registry.get(default_id_for_paths),
+        explicit=diffusers_paths,
+        saved_checkpoint=migrated_settings.get("diffusers_checkpoint"),
+        saved_config_dir=migrated_settings.get("diffusers_config_dir"),
+    )
+    effective_paths = resolved.paths if resolved.paths is not None else diffusers_paths
+    if resolved.paths is not None and diffusers_paths is None:
+        LOGGER.info(
+            "diffusers_paths resolved reason=%s identity_candidates=%s",
+            resolved.reason,
+            resolved.candidates,
         )
-    except OSError as exc:
-        LOGGER.warning("runtime_settings save skipped: %s", type(exc).__name__)
+    elif diffusers_paths is None:
+        LOGGER.info(
+            "diffusers_paths not auto-resolved reason=%s",
+            resolved.reason,
+        )
 
     service = GenerationService(
         registry,
@@ -1029,16 +1201,17 @@ def build_app(
         mock=mock,
         mock_force=bool(mock_force or demo_only),
         local_engine=boot_engine,
-        diffusers_paths=diffusers_paths,
+        diffusers_paths=effective_paths,
     )
-    # Optional inject; missing paths still boots (local shows not ready).
-    _diffusers_paths = diffusers_paths
-    demo_settings_path = settings_path  # bound for unload rewrite
+    # Optional inject / discovery; missing paths still boots (local shows not ready).
+    _diffusers_paths = effective_paths
+    demo_settings_path = persistence.user_paths.user_db  # settings live in user.db
+    _boot_preload = boot_preload
 
     export_cfg = load_export_config(export_config_path)
     if export_cfg.watermark or WATERMARK_ENABLED:
         raise RuntimeError("watermark must stay disabled")
-    history = LocalHistoryStore(Path(history_root), config=export_cfg)
+    history = LocalHistoryStore(effective_history_root, config=export_cfg)
     style_choices = export_cfg.style_labels()
     style_id_by_label = {label: sid for label, sid in style_choices}
     style_ids = {sid for _, sid in style_choices}
@@ -1059,7 +1232,7 @@ def build_app(
         try:
             catalog = ModelCatalog.load(catalog_path)
             ModelManager(
-                data_root,
+                effective_data_root,
                 catalog,
                 get_hf_token=lambda: credentials.get("huggingface"),
             )
@@ -1067,14 +1240,14 @@ def build_app(
             LOGGER.warning("model catalog unused: %s", type(exc).__name__)
 
     hardware_service = HardwareEnvironmentService(
-        install_root=data_root,
-        model_root=data_root / "models",
+        install_root=persistence.builtin_paths.install_root,
+        model_root=models_base,
         compatibility_path=hardware_compatibility_path,
         checker=service.checker,
     )
 
     choices = _character_choices(registry)
-    default_id = "doro" if "doro" in registry else registry.ids()[0]
+    default_id = next(cid for cid in registry.ids() if cid != GENERIC_CHARACTER_ID)
     default_character = registry.get(default_id)
     is_public = deployment.strip().lower() == "public"
     key_notice = KEY_NOTICE_PUBLIC if is_public else KEY_NOTICE_LOCAL
@@ -1115,6 +1288,59 @@ def build_app(
             LOGGER.warning("failed to open setup guide: %s", path)
             return f"无法打开说明书：{path}"
 
+    def _evidence_v2_from_lora_path(path: Path | str) -> LoraMatchEvidenceV2:
+        base = build_match_evidence_for_lora_file(path)
+        sha = None
+        meta_id = None
+        try:
+            meta = read_safetensors_metadata(Path(path))
+            for key in ("sshs_model_hash", "modelspec.hash", "ss_session_id"):
+                if key in meta and meta[key]:
+                    meta_id = str(meta[key])
+                    break
+        except Exception:  # noqa: BLE001
+            meta = {}
+        for pack in _matchable_characters(registry):
+            if pack.model.lora_sha256 and pack.model.lora_path:
+                if Path(path).name == Path(pack.model.lora_path).name:
+                    sha = pack.model.lora_sha256
+                    break
+        return LoraMatchEvidenceV2(
+            filename=base.filename,
+            path=base.path,
+            sha256=sha,
+            metadata_id=meta_id,
+            trigger_words=base.trigger_words,
+        )
+
+    def character_match_status(character_id: str) -> str:
+        """手动选择优先；并附带基于 LoRA metadata 的自动识别结果。"""
+        cid = (character_id or "").strip() or default_id
+        if cid == GENERIC_CHARACTER_ID:
+            return "**角色配置：** 未识别到专属角色配置，当前使用通用优化。"
+
+        manual = config_snapshot.match_lora(
+            LoraMatchEvidenceV2(manual_character_id=cid)
+        )
+        lines = [format_match_status_markdown(manual)]
+
+        try:
+            pack = registry.get(cid)
+        except KeyError:
+            return lines[0]
+        lora_row = resolve_character_lora_asset(
+            pack, models_loras_dir=models_loras_dir
+        )
+        if lora_row.ready and lora_row.resolved_path is not None:
+            evidence = _evidence_v2_from_lora_path(lora_row.resolved_path)
+            auto = config_snapshot.match_lora(evidence)
+            lines.append(f"**LoRA 自动识别：** {auto.message_zh}")
+        else:
+            lines.append(
+                "**LoRA 自动识别：** 未找到可用 LoRA 文件，仅按手动选择启用配置。"
+            )
+        return "\n\n".join(lines)
+
     def on_character_change(character_id: str, mode_label: str):
         pack = registry.get(character_id)
         emotions = _preset_choices(pack.presets.emotions)
@@ -1126,7 +1352,7 @@ def build_app(
             ),
             gr.update(
                 choices=actions,
-                value=actions[0] if actions else None,
+                value=_default_action_choice(actions),
             ),
             gr.update(value=f"{pack.display_name} 正在"),
             pack.description or "",
@@ -1135,6 +1361,7 @@ def build_app(
             int(pack.defaults.steps),
             float(pack.defaults.guidance_scale),
             builtin_asset_status(character_id),
+            character_match_status(character_id),
         )
 
     def on_refresh_status(character_id: str, mode_label: str):
@@ -1312,7 +1539,12 @@ def build_app(
             cfg,
             lora_weight,
         )
-        character = service.registry.get(character_id)
+        character = config_snapshot.get(character_id)
+        lora_hit = resolve_lora_file(
+            character,
+            library_roots=persistence.library_roots,
+            search_dirs=lora_search_dirs,
+        )
         req = GenerateRequest(
             character_id=character_id,
             user_input=user_input or "",
@@ -1323,6 +1555,8 @@ def build_app(
             steps=int(steps),
             guidance_scale=float(cfg),
             lora_weight=float(lora_weight),
+            character_override=character,
+            lora_path_override=lora_hit.path,
         )
         built = service.build_prompt(req)
         snapshot = create_prompt_preview_snapshot(
@@ -1335,6 +1569,9 @@ def build_app(
             height=height,
             steps=int(steps),
             guidance_scale=float(cfg),
+            character=character,
+            lora_resolved_path=str(lora_hit.path) if lora_hit.path else None,
+            lora_resolve_source=lora_hit.source,
         )
         state = PromptPreviewState.PREVIEWED
         return (
@@ -1345,6 +1582,32 @@ def build_app(
             state.value,
             snapshot,
             "已预览最终提示词，可微调后点击「开始生成」。",
+        )
+
+    def update_prompt_presentation(
+        character_id: str,
+        final_positive: str,
+        final_negative: str,
+        preview_snapshot: PromptPreviewSnapshot | None,
+    ):
+        """只读中文展示；读取本次 Preview 写回后的 Final / snapshot。"""
+        appearance_labels: tuple[tuple[str, str], ...] = ()
+        presentation_labels: tuple[tuple[str, str, str], ...] = ()
+        try:
+            character = service.registry.get(character_id)
+            display_name = character.display_name
+            appearance_labels, presentation_labels = (
+                character_presentation_label_tuples(character)
+            )
+        except Exception:
+            display_name = str(character_id or "")
+        return render_prompt_presentation_outputs(
+            display_name=display_name,
+            final_positive=final_positive or "",
+            final_negative=final_negative or "",
+            snapshot=preview_snapshot,
+            appearance_labels=appearance_labels,
+            presentation_labels=presentation_labels,
         )
 
     def on_preview_inputs_changed(
@@ -1456,6 +1719,12 @@ def build_app(
             lora_weight=float(lora_weight),
             mode=mode,
             prompt_override=override,
+            character_override=preview_snapshot.character,
+            lora_path_override=(
+                Path(preview_snapshot.lora_resolved_path)
+                if preview_snapshot.lora_resolved_path
+                else None
+            ),
         )
         try:
             result = service.generate(req)
@@ -1471,13 +1740,38 @@ def build_app(
                 f"{result.route_reason or ''}\n{explanation}"
             )
             try:
-                history.export_png(
+                out_path = history.export_png(
                     result.image,
                     character_id=character_id,
                     seed=int(result.seed),
                     overlay=TextOverlayRequest(),
                     repo_root=REPO_ROOT,
                 )
+                if not persistence.safe_mode:
+                    try:
+                        rel = str(
+                            Path(out_path).resolve().relative_to(
+                                persistence.user_paths.root.resolve()
+                            )
+                        )
+                    except ValueError:
+                        rel = str(out_path)
+                    record_generation(
+                        persistence.user_paths.user_db,
+                        character_key=character_id,
+                        seed=int(result.seed),
+                        positive=override.positive,
+                        negative=override.negative,
+                        params={
+                            "steps": int(steps),
+                            "guidance_scale": float(cfg),
+                            "lora_weight": float(lora_weight),
+                            "aspect": aspect,
+                        },
+                        output_path_rel=rel,
+                        fingerprint=preview_snapshot.fingerprint,
+                        session_id=history.session_id,
+                    )
             except Exception:  # noqa: BLE001
                 LOGGER.debug("history preview save skipped", exc_info=True)
             return _result(result.image, msg)
@@ -1499,6 +1793,12 @@ def build_app(
     def builtin_asset_status(character_id: str | None = None) -> str:
         """当前选中角色的内置资产就绪摘要（不含 catalog 总表）。"""
         cid = (character_id or "").strip() or default_id
+        if cid == GENERIC_CHARACTER_ID:
+            return (
+                '<div class="dorofill-builtin-assets" style="padding:14px;color:#9b929b">'
+                "通用模式：未绑定专属角色 LoRA；场景/动作仍使用通用 Prompt 规则。"
+                "</div>"
+            )
         try:
             pack = registry.get(cid)
         except KeyError:
@@ -1780,8 +2080,8 @@ def build_app(
                     action = gr.Radio(
                         label="动作（可选）",
                         choices=_preset_choices(default_character.presets.actions),
-                        value=(
-                            next(iter(default_character.presets.actions), None)
+                        value=_default_action_choice(
+                            _preset_choices(default_character.presets.actions)
                         ),
                         elem_classes=["dorofill-choice-group"],
                     )
@@ -1795,6 +2095,10 @@ def build_app(
                     character_hint = gr.Markdown(
                         default_character.description or "",
                         elem_classes=["dorofill-hint"],
+                    )
+                    character_match_md = gr.Markdown(
+                        value=character_match_status(default_id),
+                        elem_classes=["dorofill-character-match"],
                     )
                     with gr.Row(elem_classes=["dorofill-btn-row"]):
                         preview_prompt_btn = gr.Button(
@@ -1815,26 +2119,31 @@ def build_app(
                             interactive=not demo_only,
                             elem_classes=["dorofill-generate"],
                         )
+                    _default_appearance, _default_presentation = (
+                        character_presentation_label_tuples(default_character)
+                    )
+                    _empty_presentation = render_prompt_presentation_outputs(
+                        display_name=default_character.display_name,
+                        final_positive="",
+                        final_negative="",
+                        snapshot=None,
+                        appearance_labels=_default_appearance,
+                        presentation_labels=_default_presentation,
+                    )
+                    prompt_summary_md = gr.Markdown(
+                        value=_empty_presentation[0],
+                        elem_classes=["dorofill-prompt-summary"],
+                    )
+                    prompt_tags_md = gr.Markdown(
+                        value=_empty_presentation[1],
+                        elem_classes=["dorofill-prompt-tags"],
+                    )
                     prompt_status = gr.Textbox(
                         label="Prompt 状态",
                         value=prompt_preview_status_label(PromptPreviewState.NONE),
                         interactive=False,
                         lines=1,
                         max_lines=1,
-                    )
-                    final_positive = gr.Textbox(
-                        label="Final Positive Prompt",
-                        lines=3,
-                        max_lines=8,
-                        interactive=True,
-                        placeholder="点击「预览提示词」后显示，可微调",
-                    )
-                    final_negative = gr.Textbox(
-                        label="Final Negative Prompt",
-                        lines=2,
-                        max_lines=6,
-                        interactive=True,
-                        placeholder="点击「预览提示词」后显示，可微调",
                     )
                     preview_meta = gr.Textbox(
                         label="预览元数据",
@@ -1843,6 +2152,25 @@ def build_app(
                         lines=1,
                         max_lines=1,
                     )
+                    with gr.Accordion(
+                        "模型实际提示词",
+                        open=False,
+                        elem_classes=["dorofill-prompt-actual"],
+                    ):
+                        final_positive = gr.Textbox(
+                            label="Final Positive Prompt",
+                            lines=3,
+                            max_lines=8,
+                            interactive=True,
+                            placeholder="点击「预览提示词」后显示，可微调",
+                        )
+                        final_negative = gr.Textbox(
+                            label="Final Negative Prompt",
+                            lines=2,
+                            max_lines=6,
+                            interactive=True,
+                            placeholder="点击「预览提示词」后显示，可微调",
+                        )
                     with gr.Accordion(
                         "高级设置", open=False, elem_classes=["dorofill-advanced"]
                     ):
@@ -1918,6 +2246,14 @@ def build_app(
                         interactive=False,
                         placeholder=" ",
                         elem_classes=["dorofill-status"],
+                    )
+                    model_status = gr.Textbox(
+                        label="模型",
+                        value="模型未加载",
+                        lines=1,
+                        max_lines=1,
+                        interactive=False,
+                        elem_classes=["dorofill-model-status"],
                     )
                     with gr.Row():
                         top_text = gr.Textbox(
@@ -2117,6 +2453,11 @@ def build_app(
                     value=RuntimeMode.AUTO.ui_label(),
                     show_label=False,
                 )
+                preload_checkbox = gr.Checkbox(
+                    label="启动时预加载模型",
+                    value=bool(_boot_preload),
+                    info="关闭后仅影响下次启动；不会卸载当前已加载的模型。",
+                )
                 gr.HTML(
                     '<p style="margin:0 0 8px;color:#6f6670;font-size:13px">'
                     "本地生成使用进程内 Diffusers；自动模式为 Diffusers → 云端。"
@@ -2215,6 +2556,7 @@ def build_app(
                 steps,
                 cfg,
                 builtin_assets,
+                character_match_md,
             ],
         )
         open_loras_btn.click(
@@ -2295,7 +2637,28 @@ def build_app(
                 message,
             ],
             api_name="preview_prompt",
+        ).then(
+            fn=update_prompt_presentation,
+            inputs=[
+                character,
+                final_positive,
+                final_negative,
+                prompt_preview_snapshot,
+            ],
+            outputs=[prompt_summary_md, prompt_tags_md],
         )
+        # 并行追加：手动改 Final 时刷新中文展示（不触碰 STALE）
+        for final_control in (final_positive, final_negative):
+            final_control.change(
+                fn=update_prompt_presentation,
+                inputs=[
+                    character,
+                    final_positive,
+                    final_negative,
+                    prompt_preview_snapshot,
+                ],
+                outputs=[prompt_summary_md, prompt_tags_md],
+            )
         # 生成时仅更新图片/状态/历史；Final Prompt 与参数控件只作 inputs，不进 outputs，
         # 避免 Gradio 对其显示 loading。按钮临时禁用防重复提交。
         generate_inputs = [
@@ -2458,26 +2821,60 @@ def build_app(
             "当前角色",
         )
 
-        def release_local_runtime() -> dict[str, int | str] | None:
-            payload = strip_comfy_fields_for_save(
+        def refresh_model_status() -> str:
+            return service.model_status_label()
+
+        def on_preload_setting_change(enabled: bool) -> str:
+            # Closing preload must not release / unload the current pipeline.
+            _write_settings(
                 {
                     "local_engine": service.local_engine.value,
-                }
+                    PRELOAD_MODEL_ON_STARTUP_KEY: bool(enabled),
+                },
             )
+            return service.model_status_label()
+
+        def on_app_load() -> str:
+            if (
+                _boot_preload
+                and not demo_only
+                and not mock_force
+                and service.pipeline_runtime is not None
+                and _diffusers_paths is not None
+            ):
+                service.preload_local_async()
+            return service.model_status_label()
+
+        preload_checkbox.change(
+            fn=on_preload_setting_change,
+            inputs=[preload_checkbox],
+            outputs=[model_status],
+        )
+        demo.load(fn=on_app_load, inputs=None, outputs=[model_status])
+        # Refresh model status on common user actions (no Timer / no message overwrite).
+        open_settings_btn.click(
+            fn=refresh_model_status,
+            inputs=None,
+            outputs=[model_status],
+        )
+
+        def release_local_runtime() -> dict[str, int | str] | None:
             try:
-                demo_settings_path.write_text(
-                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
-                )
+                service.shutdown_pipeline_runtime()
+            except Exception:  # noqa: BLE001
+                LOGGER.warning("pipeline runtime shutdown failed", exc_info=True)
+            try:
+                _write_settings({"local_engine": service.local_engine.value})
             except OSError as exc:
                 LOGGER.warning(
-                    "runtime_settings save on release skipped: %s",
+                    "settings save on release skipped: %s",
                     type(exc).__name__,
                 )
             return service.release_local()
 
         demo._dorofill_release_local = release_local_runtime
         demo._dorofill_settings_path = demo_settings_path  # type: ignore[attr-defined]
+        demo._dorofill_preload_on_startup = _boot_preload  # type: ignore[attr-defined]
         unload = getattr(demo, "unload", None)
         if callable(unload):
             unload(release_local_runtime)
@@ -2555,12 +2952,14 @@ def main(argv: list[str] | None = None) -> None:
     if args.install_root:
         layout = layout_for(args.install_root)
         layout.ensure_writable_dirs()
-        characters = [layout.builtin_characters, layout.installed_characters]
+        characters = layout.builtin_characters
         resource_root = layout.root / "resources"
-        args.data_root = layout.root
+        # User data stays under LOCALAPPDATA (or explicit --data-root), not install dir.
+        if args.data_root == DEFAULT_DATA_ROOT:
+            args.data_root = resolve_user_data_paths().root
         args.catalog = resource_root / "config" / "model_catalog.json"
         args.export_config = resource_root / "config" / "export.json"
-        args.history_root = layout.outputs / "history"
+        args.history_root = Path(args.data_root) / "history"
         if args.diagnostic:
             print(json.dumps({
                 "install_root": str(layout.root),

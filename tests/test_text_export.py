@@ -182,11 +182,21 @@ def test_no_watermark_drawn_in_corner() -> None:
 
 def test_app_module_has_no_watermark_toggle() -> None:
     text = (REPO_ROOT / "src" / "dorofill" / "app.py").read_text(encoding="utf-8")
-    # 文案会提到「无水印开关」，但不能出现可交互水印控件
+    # 文案会提到「无水印开关」/内部禁用检查，但不能出现可交互水印控件。
+    # 允许其它 Checkbox（如「启动时预加载模型」）与 watermark 禁用守卫并存。
     assert "watermark_toggle" not in text.lower()
     assert 'label="水印"' not in text
     assert "label='水印'" not in text
     assert "输出始终无水印" in text
     lower = text.lower()
-    if "gr.checkbox" in lower:
-        assert "watermark" not in lower
+    assert "gr.checkbox" not in lower or "watermark" not in _checkbox_label_blob(text)
+
+
+def _checkbox_label_blob(text: str) -> str:
+    """Collect nearby text around Checkbox constructors for watermark-label checks."""
+    import re
+
+    chunks: list[str] = []
+    for match in re.finditer(r"gr\.Checkbox\s*\((.*?)\)", text, flags=re.I | re.S):
+        chunks.append(match.group(1).lower())
+    return "\n".join(chunks)

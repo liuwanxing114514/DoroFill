@@ -139,3 +139,11 @@
 原因：M2.2–M2.5 已验证 Diffusers 为本地主路径；继续保留双本地引擎增加维护面与用户困惑，且与「进程内推理」产品方向冲突。
 
 影响：EXE / 源码启动均不要求 ComfyUI 目录或 `127.0.0.1:8188`。`character.json` 的 `backends.local_comfyui` 本轮仍可读（资产逻辑 ID），新导出不再写出该字段。
+
+## 2026-07-18：桌面端三库 SQLite 配置管理
+
+决定：引入 `resources/builtin.db`（只读）、`%LOCALAPPDATA%/DoroFill/user.db`（持久）、`cache.db`（可重建）。官方角色与 LoRA 匹配规则以 builtin 为运行时主源；用户数据、覆盖、绑定、设置与历史写入 user.db。`character.json` / `.doropack` 仅作构建源、导入导出与分享格式。经 `ConfigResolver` 合并（用户覆盖 > 用户配置 > 内置 > 代码兜底）；覆盖支持 `replace/append/prepend/remove/disable_target`。`PromptBuilder` / Preview / Generate / UI 禁止直连 SQL；Preview 冻结 `CharacterPackage`，Generate 使用 `character_override` + `prompt_override`。用户库损坏进入安全模式，禁止自动删除 `user.db`。标准库 `sqlite3`；WAL + Backup API；`PRAGMA user_version` 防旧版写新库。
+
+原因：未上线阶段可一次切换主数据源，避免 JSON/代码/目录扫描三套竞争配置。
+
+边界：全局 `_PHRASE_MAP` 与 `PROMPT_TAG_PRESENTATION` 暂留代码；模型权重与图片不以 BLOB 入库。

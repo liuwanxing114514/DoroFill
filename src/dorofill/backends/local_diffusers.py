@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -28,24 +29,26 @@ DEFAULT_COMPATIBLE_BASE_SUBSTRINGS: tuple[str, ...] = (
 )
 
 
-def resolve_character_lora_file(character: CharacterPackage) -> Path:
-    """Resolve package-relative LoRA path; raise FileNotFoundError if missing."""
-    lora_rel = (character.model.lora_path or "").strip()
-    if not lora_rel:
+def resolve_character_lora_file(
+    character: CharacterPackage,
+    *,
+    frozen_path: str | Path | None = None,
+    search_dirs: list[Path] | None = None,
+) -> Path:
+    """Resolve LoRA via unified helper; raise FileNotFoundError if missing."""
+    from dorofill.persistence.lora_resolve import resolve_lora_file
+
+    result = resolve_lora_file(
+        character,
+        frozen_path=frozen_path,
+        search_dirs=search_dirs,
+    )
+    if result.path is None:
         raise FileNotFoundError(
-            f"character {character.id}: model.lora_path is empty"
+            f"character {character.id}: LoRA file not found "
+            f"(basename={result.basename!r})"
         )
-    package_dir = (character.package_dir or "").strip()
-    if not package_dir:
-        raise FileNotFoundError(
-            f"character {character.id}: package_dir is missing"
-        )
-    path = Path(package_dir) / lora_rel
-    if not path.is_file():
-        raise FileNotFoundError(
-            f"character {character.id}: LoRA file not found: {path}"
-        )
-    return path
+    return result.path
 
 
 def validate_diffusers_lora_weight(weight: float) -> float:
@@ -77,6 +80,7 @@ class LocalDiffusersBackend:
         require_cuda: bool = True,
         compatible_base_substrings: tuple[str, ...] = DEFAULT_COMPATIBLE_BASE_SUBSTRINGS,
         base_model_compatibility: Callable[[str], bool] | None = None,
+        inference_lock: threading.RLock | None = None,
     ) -> None:
         self._paths = DiffusersPaths(
             checkpoint=Path(paths.checkpoint),
@@ -86,10 +90,14 @@ class LocalDiffusersBackend:
         self._require_cuda = require_cuda
         self._compatible_base_substrings = compatible_base_substrings
         self._base_model_compatibility = base_model_compatibility
+        self._inference_lock = inference_lock
         self._session = session or DiffusersLoraSession(
             self._paths,
             device=device,
         )
+
+    def set_inference_lock(self, lock: threading.RLock | None) -> None:
+        self._inference_lock = lock
 
     @property
     def session(self) -> DiffusersLoraSession:
@@ -192,21 +200,34 @@ class LocalDiffusersBackend:
 
     def generate(self, request: BackendGenerateRequest) -> Image.Image:
         weight = validate_diffusers_lora_weight(request.lora_weight)
-        lora_path = resolve_character_lora_file(request.character)
-        self._ensure_lora_loaded(lora_path)
-
-        return self._session.generate(
-            DiffusersGenerateRequest(
-                prompt=request.prompt.positive,
-                negative_prompt=request.prompt.negative,
-                seed=int(request.seed),
-                width=int(request.width),
-                height=int(request.height),
-                steps=int(request.steps),
-                guidance_scale=float(request.guidance_scale),
-                lora_weight=weight,
-            )
+        lora_path = resolve_character_lora_file(
+            request.character,
+            frozen_path=request.lora_path,
         )
+        req = DiffusersGenerateRequest(
+            prompt=request.prompt.positive,
+            negative_prompt=request.prompt.negative,
+            seed=int(request.seed),
+            width=int(request.width),
+            height=int(request.height),
+            steps=int(request.steps),
+            guidance_scale=float(request.guidance_scale),
+            lora_weight=weight,
+        )
+        lock = self._inference_lock
+        if lock is not None:
+            with lock:
+                return self._generate_locked(lora_path, req)
+        return self._generate_locked(lora_path, req)
+
+    def _generate_locked(
+        self, lora_path: Path, req: DiffusersGenerateRequest
+    ) -> Image.Image:
+        self._ensure_lora_loaded(lora_path)
+        formal = getattr(self._session, "generate_with_attached_pipeline", None)
+        if callable(formal):
+            return formal(req)  # type: ignore[no-any-return]
+        return self._session.generate(req)
 
     def release(self) -> dict[str, int | str]:
         """Idempotent VRAM/pipeline release via the owned session."""

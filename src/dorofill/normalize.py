@@ -1,13 +1,17 @@
 """中文自由输入 → 英文描述片段（规则词典，无外部翻译 API）。
 
 预设情绪/动作仍由角色包 ``presets`` 映射；本模块只处理「正在____」自由文本。
-纯英文（含常见标点）原样保留；含 CJK 时按最长匹配替换已知短语。
+纯英文（含常见标点）原样保留；含 CJK 时从左到右扫描：
+最长短语优先 ``startswith``；未知 CJK 单字跳过（场景词不必在句首）。
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+
+from dorofill.prompt_rules import merge_prompt_tags
+from dorofill.prompt_types import NormalizedHit
 
 # 常见斗图/表情意图短语（长词优先匹配）
 _PHRASE_MAP: tuple[tuple[str, str], ...] = tuple(
@@ -17,9 +21,33 @@ _PHRASE_MAP: tuple[tuple[str, str], ...] = tuple(
             "加班": "working overtime",
             "赶方案": "rushing to finish a proposal",
             "赶工": "rushing a project",
+            # 办公室场景（可视化元素优先，避免只剩抽象 at work）
+            "在办公室里": "office interior, office desk, computer monitor",
+            "办公室里": "office interior, office desk, computer monitor",
+            "办公室": "office, office interior, workplace, office desk, computer monitor",
+            "公司里": "office, office interior, workplace, office desk, computer monitor",
+            "办公桌前": "office desk, sitting at a desk",
+            "办公桌": "office desk, sitting at a desk",
+            "桌前": "office desk, sitting at a desk",
+            # 电脑工作（长词优先，避免与摸鱼互相误判）
+            "坐在电脑前工作": "computer, computer monitor, working at a computer",
+            "电脑前工作": "computer, computer monitor, working at a computer",
+            "坐在电脑前": "computer, computer monitor, sitting at a computer",
+            "对着电脑办公": "computer, computer monitor, working at a computer",
+            "对着电脑工作": "computer, computer monitor, working at a computer",
+            "对着电脑摸鱼": "computer, computer monitor, slacking off at work",
+            "使用电脑工作": "computer, working at a computer",
+            "用电脑工作": "computer, working at a computer",
+            "电脑前": "computer, computer monitor",
+            "用电脑": "computer, computer monitor",
+            "电脑": "computer, computer monitor",
+            "偷偷摸鱼": "secretly slacking off at work",
+            "上班摸鱼": "slacking off at work",
+            "开会摸鱼": "slacking off in a meeting",
             "摸鱼": "slacking off at work",
+            # 「办公」短于「办公室*」，仅在办公室短语未命中时作为工作义
+            "办公": "working",
             "打工人": "being an office worker",
-            "上班摸鱼": "slacking off at the office",
             "在开会": "in a meeting",
             "开会": "attending a meeting",
             "喝咖啡": "drinking coffee",
@@ -68,6 +96,9 @@ _PHRASE_MAP: tuple[tuple[str, str], ...] = tuple(
             "下班": "getting off work",
             "跑步": "running",
             "散步": "taking a walk",
+            "在草地上": "grass field",
+            "草地上": "grass field",
+            "草地": "grass field",
             "看书": "reading a book",
             "看书学习": "studying from a book",
             "学习": "studying",
@@ -85,7 +116,6 @@ _PHRASE_MAP: tuple[tuple[str, str], ...] = tuple(
             "这需求": "dealing with a tough requirement",
             "需求变更": "handling a requirement change",
             "提需求": "receiving a new requirement",
-            "开会摸鱼": "slacking off in a meeting",
             "远程办公": "working remotely",
             "居家办公": "working from home",
             "拍桌子": "slamming the table",
@@ -133,14 +163,30 @@ class NormalizedInput:
     english: str
     changed: bool
     explanation: str
+    matched_hits: tuple[NormalizedHit, ...] = ()
 
 
 def contains_cjk(text: str) -> bool:
     return bool(_CJK_RE.search(text))
 
 
+def _match_longest_phrase(remaining: str) -> tuple[str, str] | None:
+    """在当前位置做最长短语前缀匹配（词典已按长度降序）。"""
+    for zh, en in _PHRASE_MAP:
+        if remaining.startswith(zh):
+            return zh, en
+    return None
+
+
 def normalize_user_input(text: str | None) -> NormalizedInput:
-    """把用户「正在____」文本标准化为适合进 Prompt 的英文片段。"""
+    """把用户「正在____」文本标准化为适合进 Prompt 的英文片段。
+
+    匹配策略（无分词器）：
+    1. 从左到右扫描；
+    2. 当前位置最长短语优先；
+    3. 未命中的 CJK 单字跳过，因此「在办公室里…」与句首「办公室里…」等价命中；
+    4. 「偷偷摸鱼」长于「摸鱼」；「对着电脑办公/工作」与「对着电脑摸鱼」互斥。
+    """
     raw = (text or "").strip()
     if not raw:
         return NormalizedInput(raw="", english="", changed=False, explanation="")
@@ -157,13 +203,10 @@ def normalize_user_input(text: str | None) -> NormalizedInput:
     remaining = raw
     pieces: list[str] = []
     matched_labels: list[str] = []
+    raw_hits: list[NormalizedHit] = []
 
     while remaining:
-        hit: tuple[str, str] | None = None
-        for zh, en in _PHRASE_MAP:
-            if remaining.startswith(zh):
-                hit = (zh, en)
-                break
+        hit = _match_longest_phrase(remaining)
         if hit is None:
             # 单字 CJK 无映射：跳过该字并继续，避免把汉字原样塞进英文 prompt
             ch = remaining[0]
@@ -184,9 +227,21 @@ def normalize_user_input(text: str | None) -> NormalizedInput:
         zh, en = hit
         pieces.append(en)
         matched_labels.append(zh)
+        en_tags = tuple(t.strip() for t in en.split(",") if t.strip())
+        raw_hits.append(NormalizedHit(phrase_zh=zh, en_tags=en_tags))
         remaining = remaining[len(zh) :]
 
-    english = ", ".join(dict.fromkeys(p for p in pieces if p))
+    # 多标签短语拆开后再去重，保持稳定顺序
+    english = merge_prompt_tags(*pieces)
+    # 冲突排除：已明确 working at a computer 时，去掉误拼的 slacking
+    if "working at a computer" in english.casefold():
+        english = merge_prompt_tags(
+            *[
+                tag
+                for tag in english.split(",")
+                if "slacking" not in tag.strip().casefold()
+            ]
+        )
     if not english:
         # 无任何可映射片段时，给出安全兜底，避免空 user_prompt 静默丢意图
         english = "posing expressively"
@@ -197,8 +252,22 @@ def normalize_user_input(text: str | None) -> NormalizedInput:
             raw=raw, english=english, changed=True, explanation=explanation
         )
 
+    english_set = {
+        tag.strip().casefold() for tag in english.split(",") if tag.strip()
+    }
+    matched_hits = tuple(
+        NormalizedHit(
+            phrase_zh=h.phrase_zh,
+            en_tags=tuple(t for t in h.en_tags if t.casefold() in english_set),
+        )
+        for h in raw_hits
+    )
     labels = "、".join(matched_labels) if matched_labels else "(无短语命中)"
     explanation = f"自由输入标准化: {raw} → {english}（命中: {labels}）"
     return NormalizedInput(
-        raw=raw, english=english, changed=True, explanation=explanation
+        raw=raw,
+        english=english,
+        changed=True,
+        explanation=explanation,
+        matched_hits=matched_hits,
     )

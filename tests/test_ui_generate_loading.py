@@ -194,3 +194,171 @@ def test_preview_snapshot_components_not_in_generate_outputs(
         }
     # 输入侧仍包含 preview state（校验用），但不在 outputs
     assert len(dep.get("inputs") or []) >= 14
+
+
+def _preview_prompt_dep(demo) -> dict:
+    cfg = demo.get_config_file()
+    for dep in cfg.get("dependencies") or []:
+        if dep.get("api_name") == "preview_prompt":
+            return dep
+    raise AssertionError("preview_prompt api dependency not found")
+
+
+def _fn_name(dep: dict, demo) -> str:
+    """尽量从 Blocks.fns 解析依赖对应的函数名。"""
+    fns = getattr(demo, "fns", None) or {}
+    dep_id = dep.get("id")
+    candidates = []
+    if isinstance(fns, dict):
+        for key, f in fns.items():
+            if key == dep_id or getattr(f, "fn_index", None) == dep_id:
+                candidates.append(f)
+        if not candidates and dep_id in fns:
+            candidates.append(fns[dep_id])
+        # 回退：按 api_name / 遍历
+        for f in fns.values():
+            if getattr(f, "api_name", None) and getattr(f, "api_name", None) == dep.get(
+                "api_name"
+            ):
+                candidates.append(f)
+    else:
+        candidates = list(fns)
+    for f in candidates:
+        inner = getattr(f, "fn", None) or f
+        name = getattr(inner, "__name__", "") or ""
+        if name:
+            return name
+    return ""
+
+
+def test_preview_prompt_outputs_contract_unchanged(tmp_path: Path) -> None:
+    """on_preview_prompt 仍为 7 个 outputs，顺序对应 Final/状态/meta/state/snapshot/message。"""
+    demo = _build(tmp_path)
+    cfg = demo.get_config_file()
+    comps = {c["id"]: c for c in cfg["components"]}
+    dep = _preview_prompt_dep(demo)
+    out_ids = dep.get("outputs") or []
+    assert len(out_ids) == 7
+    labels = [_component_label(comps[i]) for i in out_ids]
+    assert labels[0] == "Final Positive Prompt"
+    assert labels[1] == "Final Negative Prompt"
+    assert labels[2] == "Prompt 状态"
+    assert labels[3] == "预览元数据"
+
+
+def test_preview_then_presentation_and_final_change_handlers(
+    tmp_path: Path,
+) -> None:
+    """Preview .then(presentation) 存在；Final 文本框上有 presentation change。"""
+    demo = _build(tmp_path)
+    cfg = demo.get_config_file()
+    comps = {c["id"]: c for c in cfg["components"]}
+    label_to_ids: dict[str, list] = {}
+    for c in cfg["components"]:
+        label = _component_label(c)
+        if label:
+            label_to_ids.setdefault(label, []).append(c["id"])
+
+    pos_ids = label_to_ids.get("Final Positive Prompt") or []
+    neg_ids = label_to_ids.get("Final Negative Prompt") or []
+    assert pos_ids and neg_ids
+    pos_id, neg_id = pos_ids[0], neg_ids[0]
+
+    preview_dep = _preview_prompt_dep(demo)
+    # 存在 trigger_after 指向 preview_prompt 的 then（presentation）
+    then_deps = [
+        d
+        for d in cfg.get("dependencies") or []
+        if d.get("trigger_after") == preview_dep.get("id")
+    ]
+    assert then_deps, "preview_prompt .then(presentation) missing"
+    then = then_deps[0]
+    then_inputs = set(then.get("inputs") or [])
+    assert pos_id in then_inputs
+    assert neg_id in then_inputs
+    # snapshot state 无 label，但 inputs 应多于 character+final±
+    assert len(then.get("inputs") or []) >= 3
+    assert len(then.get("outputs") or []) == 2  # summary_md, tags_md
+
+    # Final 文本框各自至少有一条 change → presentation
+    def _change_deps(comp_id: str) -> list[dict]:
+        found = []
+        for d in cfg.get("dependencies") or []:
+            targets = d.get("targets") or []
+            for t in targets:
+                if (
+                    isinstance(t, (list, tuple))
+                    and len(t) >= 2
+                    and t[0] == comp_id
+                    and t[1] == "change"
+                ):
+                    found.append(d)
+                    break
+        return found
+
+    pos_changes = _change_deps(pos_id)
+    neg_changes = _change_deps(neg_id)
+    assert pos_changes, "Final Positive presentation change handler missing"
+    assert neg_changes, "Final Negative presentation change handler missing"
+    for d in pos_changes + neg_changes:
+        assert pos_id in (d.get("inputs") or [])
+        assert neg_id in (d.get("inputs") or [])
+        assert len(d.get("outputs") or []) == 2
+
+
+def test_stale_change_handlers_still_on_form_controls(tmp_path: Path) -> None:
+    """表单控件上的 STALE change 仍在；不被 presentation 替换。"""
+    demo = _build(tmp_path)
+    cfg = demo.get_config_file()
+    comps = {c["id"]: c for c in cfg["components"]}
+    # 场景描述 / Prompt 状态：STALE 写回 prompt_status
+    status_ids = [
+        c["id"]
+        for c in cfg["components"]
+        if _component_label(c) == "Prompt 状态"
+    ]
+    assert status_ids
+    status_id = status_ids[0]
+    user_ids = [
+        c["id"]
+        for c in cfg["components"]
+        if _component_label(c) == "场景描述"
+    ]
+    assert user_ids
+    user_id = user_ids[0]
+
+    stale_deps = []
+    for d in cfg.get("dependencies") or []:
+        targets = d.get("targets") or []
+        for t in targets:
+            if (
+                isinstance(t, (list, tuple))
+                and len(t) >= 2
+                and t[0] == user_id
+                and t[1] == "change"
+            ):
+                stale_deps.append(d)
+                break
+    assert stale_deps
+    # STALE outputs 含 Prompt 状态
+    assert any(status_id in (d.get("outputs") or []) for d in stale_deps)
+    # 且仍包含 scene 输入指纹字段
+    assert any(user_id in (d.get("inputs") or []) for d in stale_deps)
+
+
+def test_model_actual_prompt_accordion_exists(tmp_path: Path) -> None:
+    demo = _build(tmp_path)
+    cfg = demo.get_config_file()
+    accordion_labels = []
+    for c in cfg["components"]:
+        props = c.get("props") or {}
+        label = props.get("label")
+        if isinstance(label, str):
+            accordion_labels.append(label)
+    assert "模型实际提示词" in accordion_labels
+    # Prompt 状态 / 预览元数据仍存在（折叠区外）
+    labels = {_component_label(c) for c in cfg["components"]}
+    assert "Prompt 状态" in labels
+    assert "预览元数据" in labels
+    assert "Final Positive Prompt" in labels
+    assert "Final Negative Prompt" in labels

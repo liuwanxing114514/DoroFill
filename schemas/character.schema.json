@@ -1,8 +1,28 @@
 {
   "$defs": {
+    "AppearanceLabelZh": {
+      "additionalProperties": false,
+      "description": "角色外观英文片段 → 中文展示标签（只读 presentation，不参与生成）。",
+      "properties": {
+        "match": {
+          "title": "Match",
+          "type": "string"
+        },
+        "label_zh": {
+          "title": "Label Zh",
+          "type": "string"
+        }
+      },
+      "required": [
+        "match",
+        "label_zh"
+      ],
+      "title": "AppearanceLabelZh",
+      "type": "object"
+    },
     "BackendsConfig": {
       "additionalProperties": false,
-      "description": "后端声明。local_comfyui 为 M2.6 前遗留只读字段；运行时本地生成使用 Diffusers（model.lora_path）与/或已配置的 cloud。",
+      "description": "Backend declarations.\n\nM2.6+: ``local_comfyui`` is read-compat only (not used at runtime).\nUsable backend for text_to_image is enforced on ``CharacterPackage``\n(``model.lora_path`` and/or configured cloud / legacy local_comfyui).",
       "properties": {
         "local_comfyui": {
           "anyOf": [
@@ -166,7 +186,7 @@
     },
     "LocalComfyUIBackend": {
       "additionalProperties": false,
-      "description": "遗留本地映射（工作流与资产 ID）。M2.6+ 运行时不读取；新导出可省略。",
+      "description": "Legacy local mapping retained for read-compat (M2.6+ not used at runtime).\n\nNew exports omit this field. Runtime local generation uses Diffusers +\n``model.lora_path`` / injected checkpoint paths.",
       "properties": {
         "workflow": {
           "title": "Workflow",
@@ -187,6 +207,35 @@
         "lora_asset_id"
       ],
       "title": "LocalComfyUIBackend",
+      "type": "object"
+    },
+    "MatchingConfig": {
+      "additionalProperties": false,
+      "description": "LoRA → 角色配置匹配声明（可选；未配置则仅靠 id / trigger_token）。",
+      "properties": {
+        "aliases": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Aliases",
+          "type": "array"
+        },
+        "filename_tokens": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Filename Tokens",
+          "type": "array"
+        },
+        "trigger_words": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Trigger Words",
+          "type": "array"
+        }
+      },
+      "title": "MatchingConfig",
       "type": "object"
     },
     "ModelConfig": {
@@ -286,6 +335,31 @@
       "title": "ModelConfig",
       "type": "object"
     },
+    "PresentationLabelZh": {
+      "additionalProperties": false,
+      "description": "可选角色专属展示标签（构图/形态等）；未配置则不继承任何角色默认约束。",
+      "properties": {
+        "match": {
+          "title": "Match",
+          "type": "string"
+        },
+        "category": {
+          "title": "Category",
+          "type": "string"
+        },
+        "label_zh": {
+          "title": "Label Zh",
+          "type": "string"
+        }
+      },
+      "required": [
+        "match",
+        "category",
+        "label_zh"
+      ],
+      "title": "PresentationLabelZh",
+      "type": "object"
+    },
     "PresetsConfig": {
       "additionalProperties": false,
       "description": "情绪/动作预设：展示键（常为中文）→ 英文片段。",
@@ -324,6 +398,20 @@
           "default": "",
           "title": "Negative Prompt",
           "type": "string"
+        },
+        "appearance_labels_zh": {
+          "items": {
+            "$ref": "#/$defs/AppearanceLabelZh"
+          },
+          "title": "Appearance Labels Zh",
+          "type": "array"
+        },
+        "presentation_labels_zh": {
+          "items": {
+            "$ref": "#/$defs/PresentationLabelZh"
+          },
+          "title": "Presentation Labels Zh",
+          "type": "array"
         }
       },
       "required": [
@@ -386,6 +474,9 @@
     },
     "distribution": {
       "$ref": "#/$defs/DistributionConfig"
+    },
+    "matching": {
+      "$ref": "#/$defs/MatchingConfig"
     },
     "package_dir": {
       "anyOf": [

@@ -13,7 +13,7 @@
     "default_weight": 0.8
   },
   "prompt": {
-    "template": "{trigger}, {base_prompt}, {user_prompt}, {emotion}, {action}",
+    "template": "{trigger}, {base_prompt}, {user_prompt}, {action}, {emotion}",
     "base_prompt": "a tiny round cartoon puppy with big eyes and a blue scarf",
     "negative_prompt": "text, watermark, logo, realistic photo, extra limbs"
   },
@@ -23,6 +23,7 @@
       "困倦": "sleepy droopy eyes"
     },
     "actions": {
+      "无指定动作": "",
       "摇尾巴": "wagging its tail",
       "追球": "chasing a ball"
     }

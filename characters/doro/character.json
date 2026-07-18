@@ -16,9 +16,18 @@
     "default_weight": 1.0
   },
   "prompt": {
-    "template": "{trigger}, {base_prompt}, {user_prompt}, {emotion}, {action}",
-    "base_prompt": "a small white quadrupedal chibi creature with fluffy pink hair",
-    "negative_prompt": "text, watermark, logo, malformed body, extra limbs"
+    "template": "{trigger}, {base_prompt}, {user_prompt}, {action}, {emotion}, full body, four legs",
+    "base_prompt": "a small white quadrupedal chibi creature with a pink hair tuft",
+    "negative_prompt": "text, watermark, logo, malformed body, human hands, human fingers, fingers, human arms, human legs, humanoid, bipedal, anthropomorphic body, extra arms, extra legs, extra limbs, malformed limbs, messy hair, distorted hair, fused hair, misshapen head",
+    "appearance_labels_zh": [
+      {"match": "small white", "label_zh": "白色小型生物"},
+      {"match": "pink hair tuft", "label_zh": "粉色毛簇"}
+    ],
+    "presentation_labels_zh": [
+      {"match": "full body", "category": "composition", "label_zh": "全身"},
+      {"match": "four legs", "category": "morphology", "label_zh": "四足"},
+      {"match": "four legs", "category": "morphology", "label_zh": "非人形"}
+    ]
   },
   "presets": {
     "emotions": {
@@ -29,6 +38,7 @@
       "害怕": "frightened expression"
     },
     "actions": {
+      "无指定动作": "",
       "打滚": "rolling on the ground",
       "吃饭": "eating food",
       "上班": "working in an office",
@@ -65,5 +75,10 @@
     "license_cleared": true,
     "remote_asset_url": null,
     "notice": "非官方、非商业粉丝项目资产；已批准随本次 Windows 安装器公开非商业分发，不代表 Doro 官方授权。"
+  },
+  "matching": {
+    "aliases": ["doro", "drx_doro"],
+    "filename_tokens": ["doro", "drx_doro"],
+    "trigger_words": ["drx_doro"]
   }
 }

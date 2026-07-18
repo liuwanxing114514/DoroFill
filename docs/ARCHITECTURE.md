@@ -31,7 +31,7 @@ M6 Windows 入口通过 named mutex 保证单实例，选择本机空闲端口�
 
 安装根目录包含只读 `characters/builtin` 与用户 `characters/installed` 双根，内置优先。`.doropack` 使用 staging + 原子替换，禁止模型权重、路径穿越、绝对路径、符号链接和重复路径。模型索引写入 `state/`，外部登记文件只取消登记，软件管理副本经确认和根目录包含性校验后才能删除。
 
-项目不创建常驻 GPU 服务，不引入 Celery、Redis、数据库或新 BYOK 厂商。图生图、视频、ControlNet 与多 LoRA 均不属于 M6。打包产物不包含 ComfyUI、custom_nodes 或工作流 JSON。
+项目不创建常驻 GPU 服务，不引入 Celery、Redis 或新 BYOK 厂商。桌面端本地配置使用标准库 SQLite 三库（`resources/builtin.db` 只读、`%LOCALAPPDATA%/DoroFill/user.db` 持久、`cache.db` 可重建）；`PromptBuilder` / Preview / Generate 不直连 SQL。图生图、视频、ControlNet 与多 LoRA 均不属于 M6。打包产物不包含 ComfyUI、custom_nodes 或工作流 JSON；打包前运行 `scripts/build_builtin_db.py`。
 
 ## M6.5 硬件与后端分层
 

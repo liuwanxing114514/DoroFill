@@ -17,6 +17,11 @@ from dorofill.backends.local_diffusers import LocalDiffusersBackend
 from dorofill.credentials import SessionCredentialStore
 from dorofill.errors import SetupRequired
 from dorofill.inference.diffusers_lora import DiffusersPaths
+from dorofill.inference.pipeline_runtime import (
+    MAX_ENSURE_RETRIES,
+    PipelineRuntime,
+    RuntimeShutdownError,
+)
 from dorofill.models import CharacterPackage
 from dorofill.prompt import BuiltPrompt, PromptBuilder
 from dorofill.registry import CharacterRegistry
@@ -52,6 +57,9 @@ class GenerateRequest:
     height: int | None = None
     mode: RuntimeMode = RuntimeMode.AUTO
     prompt_override: BuiltPrompt | None = None
+    # Frozen at Preview time; Generate must not re-query ConfigResolver/DB.
+    character_override: CharacterPackage | None = None
+    lora_path_override: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +78,20 @@ class GenerateResult:
     @property
     def ok(self) -> bool:
         return self.error is None and self.image is not None
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedGenerate:
+    """Snapshot produced under short ``service._lock``; heavy work runs outside."""
+
+    built: BuiltPrompt
+    seed: int
+    width: int
+    height: int
+    backend: Any | None
+    backend_req: BackendGenerateRequest | None
+    route_reason: str | None
+    result: GenerateResult | None = None
 
 
 def validate_diffusers_paths(paths: DiffusersPaths) -> DiffusersPaths:
@@ -190,7 +212,11 @@ class GenerationService:
         self.mock_force = mock_force
         self.default_mode = default_mode
         self._diffusers_session = diffusers_session
+        # Short mutations (paths/release/prepare snapshot). Never wait on GPU here.
         self._lock = threading.Lock()
+        # Serializes full generate() bodies (including local ensure_ready wait).
+        # Distinct from ``_lock`` so path/status updates are not blocked by preload waits.
+        self._generate_gate = threading.Lock()
         self._mode = default_mode
 
         # Migrate deprecated engine values; slot is always Diffusers.
@@ -203,6 +229,8 @@ class GenerationService:
         )
         self._diffusers_paths = stored_paths
         self.local_backend: Any = backend
+        self._pipeline_runtime: PipelineRuntime | None = None
+        self._bind_pipeline_runtime()
         self.checker = LocalCapabilityChecker(paths=self._diffusers_paths)
         self.probe = EnvironmentProbe(
             self.checker, local_engine=self._local_engine.value
@@ -262,7 +290,39 @@ class GenerationService:
     def release_local(self) -> dict[str, int | str] | None:
         """释放当前进程内 Diffusers 资源；不改变 ``local_engine``。幂等。"""
         with self._lock:
+            if self._pipeline_runtime is not None:
+                try:
+                    self._pipeline_runtime.release_attached()
+                except Exception:  # noqa: BLE001
+                    LOGGER.warning("pipeline runtime release_attached failed", exc_info=True)
             return _call_release(self.local_backend)
+
+    @property
+    def pipeline_runtime(self) -> PipelineRuntime | None:
+        return self._pipeline_runtime
+
+    def preload_local_async(self) -> None:
+        """Start background preload if a runtime is bound. No-op when unavailable."""
+        runtime = self._pipeline_runtime
+        if runtime is None:
+            return
+        if self.mock_force:
+            return
+        try:
+            runtime.start_preload(load_source="preload")
+        except RuntimeShutdownError:
+            LOGGER.warning("preload skipped: runtime shut down")
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("preload_local_async failed to start")
+
+    def model_status_label(self) -> str:
+        if self._pipeline_runtime is None:
+            return "模型未加载"
+        return self._pipeline_runtime.snapshot().status_label
+
+    def shutdown_pipeline_runtime(self) -> None:
+        if self._pipeline_runtime is not None:
+            self._pipeline_runtime.shutdown(wait_seconds=0.5)
 
     def check(self, character_id: str) -> CapabilityReport:
         character = self.registry.get(character_id)
@@ -291,7 +351,11 @@ class GenerationService:
         )
 
     def build_prompt(self, request: GenerateRequest) -> BuiltPrompt:
-        character = self.registry.get(request.character_id)
+        character = (
+            request.character_override
+            if request.character_override is not None
+            else self.registry.get(request.character_id)
+        )
         return PromptBuilder.build(
             character,
             user_input=request.user_input,
@@ -309,8 +373,59 @@ class GenerationService:
         return character.defaults.width, character.defaults.height
 
     def generate(self, request: GenerateRequest) -> GenerateResult:
-        with self._lock:
-            return self._generate_unlocked(request)
+        """Serialize generate requests; keep ``service._lock`` short.
+
+        Global lock order:
+          ``_generate_gate`` (optional outer) -> ``service._lock`` ->
+          ``inference_lock`` -> ``state_lock``
+
+        ``ensure_ready`` runs outside ``service._lock`` (still under
+        ``_generate_gate``) so ``set_diffusers_paths`` / ``snapshot`` are not
+        blocked by preload waits. Local inference uses ``inference_lock``.
+        """
+        with self._generate_gate:
+            prepared = self._prepare_generate(request)
+            if prepared.result is not None:
+                return prepared.result
+            assert prepared.backend is not None and prepared.backend_req is not None
+            try:
+                image = self._invoke_backend_generate(
+                    prepared.backend, prepared.backend_req
+                )
+                return GenerateResult(
+                    image=image,
+                    prompt=prepared.built,
+                    seed=prepared.seed,
+                    width=prepared.width,
+                    height=prepared.height,
+                    backend=prepared.backend.backend_id,
+                    capability=None,
+                    error=None,
+                    route_reason=prepared.route_reason,
+                )
+            except (SetupRequired, RuntimeError, OSError, ValueError) as exc:
+                msg = str(exc)
+                if self.mock:
+                    character = self.registry.get(request.character_id)
+                    return self._mock_result(
+                        character,
+                        prepared.built,
+                        width=prepared.width,
+                        height=prepared.height,
+                        seed=prepared.seed,
+                        note=f"生成失败后回退 mock: {type(exc).__name__}",
+                    )
+                return GenerateResult(
+                    image=None,
+                    prompt=prepared.built,
+                    seed=prepared.seed,
+                    width=prepared.width,
+                    height=prepared.height,
+                    backend=getattr(prepared.backend, "backend_id", "unknown"),
+                    capability=None,
+                    error=msg,
+                    route_reason=prepared.route_reason,
+                )
 
     def _set_diffusers_paths_unlocked(
         self,
@@ -334,83 +449,137 @@ class GenerationService:
             allow_unconfigured=paths is None,
         )
         old = self.local_backend
+        old_runtime = self._pipeline_runtime
+        if old_runtime is not None:
+            try:
+                old_runtime.shutdown(wait_seconds=0.2)
+            except Exception:  # noqa: BLE001
+                LOGGER.warning("old pipeline runtime shutdown failed", exc_info=True)
         _call_release(old)
         self.local_backend = new_local
         self._diffusers_paths = stored
         if diffusers_session is not None:
             self._diffusers_session = diffusers_session
+        self._bind_pipeline_runtime()
         self.checker = LocalCapabilityChecker(paths=self._diffusers_paths)
         self.probe = EnvironmentProbe(
             self.checker, local_engine=self._local_engine.value
         )
         self.router = BackendRouter(self.local_backend, self.cloud_backend)
 
-    def _generate_unlocked(self, request: GenerateRequest) -> GenerateResult:
-        character = self.registry.get(request.character_id)
-        # 有预览快照时严格使用 override，禁止隐式重新拼装 PromptBuilder。
-        built = (
-            request.prompt_override
-            if request.prompt_override is not None
-            else self.build_prompt(request)
-        )
-        width, height = self.resolve_size(request, character)
-        steps = (
-            request.steps
-            if request.steps is not None
-            else character.defaults.steps
-        )
-        cfg = (
-            request.guidance_scale
-            if request.guidance_scale is not None
-            else character.defaults.guidance_scale
-        )
-        lora_weight = (
-            request.lora_weight
-            if request.lora_weight is not None
-            else character.model.default_weight
-        )
-        seed = int(request.seed)
-        mode = request.mode if request.mode is not None else self._mode
+    def _bind_pipeline_runtime(self) -> None:
+        session = getattr(self.local_backend, "session", None)
+        if session is None or not callable(getattr(session, "build_pipeline", None)):
+            self._pipeline_runtime = None
+            set_lock = getattr(self.local_backend, "set_inference_lock", None)
+            if callable(set_lock):
+                set_lock(None)
+            return
+        runtime = PipelineRuntime(session)
+        self._pipeline_runtime = runtime
+        set_lock = getattr(self.local_backend, "set_inference_lock", None)
+        if callable(set_lock):
+            set_lock(runtime.inference_lock)
 
-        if self.mock_force:
-            return self._mock_result(
-                character, built, width=width, height=height, seed=seed
+    def _prepare_generate(self, request: GenerateRequest) -> _PreparedGenerate:
+        """Short ``service._lock`` section: route + assemble; no GPU / ensure_ready."""
+        with self._lock:
+            character = (
+                request.character_override
+                if request.character_override is not None
+                else self.registry.get(request.character_id)
             )
+            built = (
+                request.prompt_override
+                if request.prompt_override is not None
+                else self.build_prompt(request)
+            )
+            width, height = self.resolve_size(request, character)
+            steps = (
+                request.steps
+                if request.steps is not None
+                else character.defaults.steps
+            )
+            cfg = (
+                request.guidance_scale
+                if request.guidance_scale is not None
+                else character.defaults.guidance_scale
+            )
+            lora_weight = (
+                request.lora_weight
+                if request.lora_weight is not None
+                else character.model.default_weight
+            )
+            seed = int(request.seed)
+            mode = request.mode if request.mode is not None else self._mode
 
-        decision = self.router.select(
-            character, TASK_TEXT_TO_IMAGE, mode=mode
-        )
-        capability: CapabilityReport | None = None
-
-        if decision.needs_setup:
-            if self.mock:
-                return self._mock_result(
-                    character,
-                    built,
+            if self.mock_force:
+                return _PreparedGenerate(
+                    built=built,
+                    seed=seed,
                     width=width,
                     height=height,
-                    seed=seed,
-                    capability=capability,
-                    note=f"路由需配置，回退 mock: {decision.reason}",
+                    backend=None,
+                    backend_req=None,
+                    route_reason=None,
+                    result=self._mock_result(
+                        character, built, width=width, height=height, seed=seed
+                    ),
                 )
-            return GenerateResult(
-                image=None,
-                prompt=built,
+
+            decision = self.router.select(
+                character, TASK_TEXT_TO_IMAGE, mode=mode
+            )
+            if decision.needs_setup:
+                if self.mock:
+                    return _PreparedGenerate(
+                        built=built,
+                        seed=seed,
+                        width=width,
+                        height=height,
+                        backend=None,
+                        backend_req=None,
+                        route_reason=decision.reason,
+                        result=self._mock_result(
+                            character,
+                            built,
+                            width=width,
+                            height=height,
+                            seed=seed,
+                            note=f"路由需配置，回退 mock: {decision.reason}",
+                        ),
+                    )
+                return _PreparedGenerate(
+                    built=built,
+                    seed=seed,
+                    width=width,
+                    height=height,
+                    backend=None,
+                    backend_req=None,
+                    route_reason=decision.reason,
+                    result=GenerateResult(
+                        image=None,
+                        prompt=built,
+                        seed=seed,
+                        width=width,
+                        height=height,
+                        backend="setup",
+                        capability=None,
+                        error=decision.reason,
+                        route_reason=decision.reason,
+                        setup_steps=decision.setup_steps,
+                    ),
+                )
+
+            backend = decision.backend
+            assert backend is not None
+            return _PreparedGenerate(
+                built=built,
                 seed=seed,
                 width=width,
                 height=height,
-                backend="setup",
-                capability=capability,
-                error=decision.reason,
-                route_reason=decision.reason,
-                setup_steps=decision.setup_steps,
-            )
-
-        backend = decision.backend
-        assert backend is not None
-        try:
-            image = backend.generate(
-                BackendGenerateRequest(
+                backend=backend,
+                backend_req=BackendGenerateRequest(
                     character=character,
                     prompt=built,
                     width=width,
@@ -419,42 +588,44 @@ class GenerationService:
                     steps=steps,
                     guidance_scale=cfg,
                     lora_weight=lora_weight,
-                )
-            )
-            return GenerateResult(
-                image=image,
-                prompt=built,
-                seed=seed,
-                width=width,
-                height=height,
-                backend=backend.backend_id,
-                capability=capability,
-                error=None,
+                    lora_path=request.lora_path_override,
+                ),
                 route_reason=decision.reason,
             )
-        except (SetupRequired, RuntimeError, OSError, ValueError) as exc:
-            msg = str(exc)
-            if self.mock:
-                return self._mock_result(
-                    character,
-                    built,
-                    width=width,
-                    height=height,
-                    seed=seed,
-                    capability=capability,
-                    note=f"生成失败后回退 mock: {type(exc).__name__}",
-                )
-            return GenerateResult(
-                image=None,
-                prompt=built,
-                seed=seed,
-                width=width,
-                height=height,
-                backend=backend.backend_id,
-                capability=capability,
-                error=msg,
-                route_reason=decision.reason,
-            )
+
+    def _invoke_backend_generate(
+        self, backend: Any, req: BackendGenerateRequest
+    ) -> Image.Image:
+        """Local: ensure_ready outside service._lock, then inference_lock.
+
+        Non-local backends are serialized with ``service._lock`` only around
+        the backend call (no reverse lock order vs inference/state).
+        """
+        is_local = getattr(backend, "backend_id", None) == "local_diffusers"
+        runtime = self._pipeline_runtime if is_local else None
+        if runtime is None:
+            with self._lock:
+                return backend.generate(req)
+
+        last_err: str | None = None
+        for _ in range(MAX_ENSURE_RETRIES):
+            try:
+                # May wait on preload Future — must not hold service._lock.
+                ready = runtime.ensure_ready(load_source="generate")
+            except RuntimeShutdownError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                last_err = str(exc)
+                break
+            with runtime.inference_lock:
+                if not runtime.confirm_ready_for_inference(ready):
+                    last_err = "pipeline generation changed before inference"
+                    continue
+                return backend.generate(req)
+        raise RuntimeError(
+            last_err
+            or "ensure_ready exceeded retry limit while configuration changed"
+        )
 
     def _mock_result(
         self,

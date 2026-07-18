@@ -77,6 +77,9 @@ Copy-Item -LiteralPath (Join-Path $Repo "config\sdcpp_runtime.json") -Destinatio
 Copy-Item -LiteralPath (Join-Path $Repo "schemas\character.schema.json") -Destination (Join-Path $Stage "resources\schemas") -Force
 Copy-Item -LiteralPath (Join-Path $Repo "docs\setup-guides\*") -Destination (Join-Path $Stage "resources\setup-guides") -Force
 Copy-Item -LiteralPath (Join-Path $Repo "characters\doro\character.json") -Destination (Join-Path $Stage "characters\builtin\doro") -Force
+& $BuildPython (Join-Path $Repo "scripts\build_builtin_db.py") --characters (Join-Path $Repo "characters") --out (Join-Path $Repo "resources\builtin.db")
+if ($LASTEXITCODE -ne 0) { throw "builtin.db build failed" }
+Copy-Item -LiteralPath (Join-Path $Repo "resources\builtin.db") -Destination (Join-Path $Stage "resources\builtin.db") -Force
 Copy-Item -LiteralPath $Lora.FullName -Destination (Join-Path $Stage "models\loras\doro_m4_v1_rank16_step1500.safetensors") -Force
 Set-Content -LiteralPath (Join-Path $Stage ".dorofill-install-root") -Value "DoroFill 0.6.5" -Encoding UTF8
 
