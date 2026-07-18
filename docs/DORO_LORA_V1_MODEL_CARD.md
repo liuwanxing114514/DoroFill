@@ -19,7 +19,7 @@ It is not an official character asset and must not be represented as official, l
 
 ## Recommended inference
 
-- LoRA weight: 0.85.
+- LoRA weight: 1.0 (product default after M2.2 freeze; 0.7 remains a weaker optional tier).
 - Resolution: 1024×1024.
 - Sampler: Euler a.
 - Steps: 28.

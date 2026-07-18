@@ -187,7 +187,11 @@ class CapabilitiesConfig(BaseModel):
 
 
 class LocalComfyUIBackend(BaseModel):
-    """本地 ComfyUI 映射：工作流与资产 ID，供后续 Router/ModelManager 使用。"""
+    """Legacy local mapping retained for read-compat (M2.6+ not used at runtime).
+
+    New exports omit this field. Runtime local generation uses Diffusers +
+    ``model.lora_path`` / injected checkpoint paths.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -220,29 +224,17 @@ class CloudBackend(BaseModel):
 
 
 class BackendsConfig(BaseModel):
-    """至少一个可用后端：本地工作流，或已配置的 cloud。"""
+    """Backend declarations.
+
+    M2.6+: ``local_comfyui`` is read-compat only (not used at runtime).
+    Usable backend for text_to_image is enforced on ``CharacterPackage``
+    (``model.lora_path`` and/or configured cloud / legacy local_comfyui).
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     local_comfyui: LocalComfyUIBackend | None = None
     cloud: CloudBackend | None = None
-
-    @model_validator(mode="after")
-    def _require_usable_backend(self) -> BackendsConfig:
-        has_local = self.local_comfyui is not None
-        has_cloud = self.cloud is not None and self.cloud.is_configured()
-        if has_local or has_cloud:
-            return self
-
-        if self.cloud is not None:
-            raise ValueError(
-                "backends.cloud is present but unconfigured, and "
-                "backends.local_comfyui is missing"
-            )
-        raise ValueError(
-            "backends must declare at least one usable backend "
-            "(local_comfyui and/or configured cloud)"
-        )
 
 
 class CharacterPackage(BaseModel):
@@ -298,14 +290,15 @@ class CharacterPackage(BaseModel):
         # 声明支持的能力必须能落到某个后端映射上（本阶段仅检查文生图）
         if not self.capabilities.text_to_image:
             return self
-        has_local = self.backends.local_comfyui is not None
+        has_legacy_local = self.backends.local_comfyui is not None
+        has_diffusers_local = bool((self.model.lora_path or "").strip())
         has_cloud = (
             self.backends.cloud is not None and self.backends.cloud.is_configured()
         )
-        if not has_local and not has_cloud:
+        if not has_legacy_local and not has_diffusers_local and not has_cloud:
             raise ValueError(
-                "capabilities.text_to_image requires local_comfyui or a "
-                "configured cloud backend"
+                "capabilities.text_to_image requires model.lora_path "
+                "(Diffusers), legacy local_comfyui, or a configured cloud backend"
             )
         return self
 

@@ -2,15 +2,15 @@
 
 ## 产物与布局
 
-`DoroFill.exe` 使用 PyInstaller onedir、无控制台模式；`DoroFill-Setup.exe` 使用 Inno Setup 6。安装器为 per-user，默认 `%LOCALAPPDATA%\Programs\DoroFill`，允许选择其他可写目录。程序使用“本地 Gradio + 系统浏览器 + Windows 托盘”，不安装服务、不设置开机启动。
+`DoroFill.exe` 使用 PyInstaller onedir、无控制台模式；`DoroFill-Setup.exe` 使用 Inno Setup 6。安装器为 per-user，默认 `%LOCALAPPDATA%\Programs\DoroFill`，允许选择其他可写目录。程序使用“本地 Gradio + pywebview 内嵌窗口 + Windows 托盘”，不安装服务、不设置开机启动。关闭主窗口会隐藏到托盘；从托盘退出才结束进程。若缺少 Edge WebView2 Runtime，会提示并回退到系统浏览器。EXE/安装器/托盘图标使用 `assets/branding/doro-icon.*`（由 `scripts/make_brand_icons.py` 从 chroma 源图生成）。
 
 安装向导通过 Inno Setup `ChineseSimplified.isl` 固定为简体中文并关闭语言选择对话框；任务、启动、卸载保留/删除确认均使用中文。翻译文件固定自 `kira-96/Inno-Setup-Chinese-Simplified-Translation` commit `6da09d23e14443d4cf8f07b1c5fd821bfe459788`，MIT，许可文本随源码保留。中文支持不改变 per-user、非管理员和安全删除边界。
 
-安装根目录包含 `DoroFill.exe`、`_internal/`、`resources/`、`characters/builtin`、`characters/installed`、`models/checkpoints`、`models/loras`、`packages/`、`state/`、`logs/`、`outputs/`。Doro 配置在 builtin，批准的 LoRA 在 `models/loras`；Animagine 基础模型不入包。
+安装根目录包含 `DoroFill.exe`、`_internal/`、`resources/`（含 `branding/`、`config/`、`schemas/`、`setup-guides/`）、`characters/builtin`、`characters/installed`、`models/checkpoints`、`models/loras`、`packages/`、`state/`、`logs/`、`outputs/`。Doro 配置在 builtin，批准的 LoRA 在 `models/loras`；Animagine 基础模型不入包。M2.6 起不打包 ComfyUI、custom_nodes 或工作流 JSON；EXE 不要求 ComfyUI 目录或 `127.0.0.1:8188`。
 
-覆盖升级不删除用户角色、模型、设置、输出和日志。卸载默认保留这些数据；卸载向导只有在用户明确确认后才删除，且脚本使用安装根标记与子路径检查防止越界。
+覆盖升级不删除用户角色、模型、设置、输出和日志。卸载默认保留这些数据；卸载向导只有在用户明确确认后才删除，且脚本使用安装根标记与子路径检查防止越界。安装/卸载/覆盖升级前，安装器通过 `AppMutex` 识别托盘后台进程并自动结束 `DoroFill.exe`（`taskkill /T /F`），避免关窗未退出导致文件占用。
 
-M6.5 构建额外复制 `hardware_compatibility.json` 与 `sdcpp_runtime.json` 元数据，不复制 stable-diffusion.cpp 源码或二进制。发布审计显式拒绝 `sd-cli.exe`、`sd.exe` 与 stable-diffusion.cpp 内容。
+M6.5/M6.6 构建额外复制 `hardware_compatibility.json`、`sdcpp_runtime.json` 与品牌图标，不复制 stable-diffusion.cpp 源码或二进制。发布审计显式拒绝 `sd-cli.exe`、`sd.exe` 与 stable-diffusion.cpp 内容。
 
 ## 构建
 

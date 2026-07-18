@@ -15,7 +15,11 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def _package(path: Path, character_id: str = "guest", version: str = "1.0.0", *, bad_sha: bool = False, extra: dict[str, bytes] | None = None) -> Path:
-    character = json.loads((REPO / "characters" / "demo_pup" / "character.json").read_text(encoding="utf-8"))
+    character = json.loads(
+        (REPO / "tests" / "fixtures" / "characters" / "demo_pup" / "character.json").read_text(
+            encoding="utf-8"
+        )
+    )
     character["id"] = character_id
     character["display_name"] = "Guest"
     raw = (json.dumps(character, ensure_ascii=False) + "\n").encode()

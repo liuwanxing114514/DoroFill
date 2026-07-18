@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hugging Face Key 配置说明书 — DoroFill</title>
+  <link rel="stylesheet" href="_style.css" />
+</head>
+<body>
+<main>
+  <h1>Hugging Face Key 配置说明书</h1>
+  <p class="sub">无可用本地 Diffusers / GPU 时，可用自带的 Hugging Face API Key（BYOK）走云端（视角色与配额而定）。</p>
+
+  <p class="req"><strong>注意</strong>：Key 只保存在当前会话内存，不写盘；公共页部署时 Key 会经过服务端，请用可轮换令牌。</p>
+
+  <h2>1. 创建 Access Token（官方）</h2>
+  <p>
+    <a class="btn" href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">打开 Hugging Face Token 页面</a>
+    <a class="btn secondary" href="https://huggingface.co/join" target="_blank" rel="noopener">注册 / 登录</a>
+  </p>
+  <ol>
+    <li>登录后进入 Tokens 页，点击 Create new token。</li>
+    <li>权限按需勾选（至少能调用你所使用的推理接口）。</li>
+    <li>复制以 <code>hf_</code> 开头的令牌，勿发给他人或提交到 Git。</li>
+  </ol>
+
+  <h2>2. 粘贴到 DoroFill</h2>
+  <ol>
+    <li>打开 DoroFill → 设置。</li>
+    <li>在「生成方式与 Key」中粘贴 Token，点「保存 Key」。</li>
+    <li>生成方式可选「自动」或「云 API」，再「重新检测」。</li>
+  </ol>
+
+  <div class="note">
+    用完请点「清除 Key」。本地 Diffusers 可用时，优先本地，不必依赖云端额度。
+  </div>
+
+  <p class="print-hint">提示：浏览器菜单「打印 → 另存为 PDF」可保存本说明书。</p>
+</main>
+</body>
+</html>

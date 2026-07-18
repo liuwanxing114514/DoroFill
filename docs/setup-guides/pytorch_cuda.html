@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CUDA / PyTorch 安装说明书 — DoroFill</title>
+  <link rel="stylesheet" href="_style.css" />
+</head>
+<body>
+<main>
+  <h1>CUDA / PyTorch 安装说明书</h1>
+  <p class="sub">仅在检测到 NVIDIA 独立显卡时需要。本页用于为进程内 Diffusers 准备 CUDA / PyTorch 环境。</p>
+
+  <p class="req"><strong>硬件要求</strong>：NVIDIA GPU（非虚拟显示适配器），建议独立显存 ≥ 8 GB（SDXL）。</p>
+
+  <h2>1. 安装显卡驱动（官方）</h2>
+  <p>先装最新 Game Ready / Studio 驱动，再装 PyTorch：</p>
+  <p>
+    <a class="btn" href="https://www.nvidia.com/Download/index.aspx" target="_blank" rel="noopener">下载 NVIDIA 驱动（官方）</a>
+  </p>
+
+  <h2>2. 安装 PyTorch（CUDA 版）</h2>
+  <p>打开官方选择器，选 <strong>Windows → Pip → 对应 CUDA</strong>，复制生成的命令到终端执行：</p>
+  <p>
+    <a class="btn" href="https://pytorch.org/get-started/locally/" target="_blank" rel="noopener">打开 PyTorch 官方安装页</a>
+  </p>
+  <ol>
+    <li>不要安装 CPU-only 轮子（无法用 GPU）。</li>
+    <li>安装完成后可用 <code>python -c "import torch; print(torch.cuda.is_available())"</code> 确认输出 <code>True</code>。</li>
+  </ol>
+
+  <h2>3. 与 DoroFill 的关系</h2>
+  <ul>
+    <li>日常推荐：装好 CUDA PyTorch + Diffusers 基座/LoRA 后，回到设置页重新检测。</li>
+    <li>本路径体积大（引擎数 GB + 基座模型约 6.5 GB+）。</li>
+  </ul>
+
+  <div class="note">
+    装好后回到 DoroFill → 设置 →「重新检测」。若仍不可用，点「导出错误报告」发给支持方。
+  </div>
+
+  <p class="print-hint">提示：浏览器菜单「打印 → 另存为 PDF」可保存本说明书。</p>
+</main>
+</body>
+</html>

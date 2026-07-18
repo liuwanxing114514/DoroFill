@@ -13,6 +13,7 @@ from dorofill.registry import CharacterRegistry
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CHARACTERS_ROOT = REPO_ROOT / "characters"
+FIXTURE_PUP = REPO_ROOT / "tests" / "fixtures" / "characters" / "demo_pup"
 
 
 @pytest.fixture
@@ -23,22 +24,14 @@ def registry() -> CharacterRegistry:
     return reg
 
 
-def test_discover_two_characters_without_hardcoding(registry: CharacterRegistry) -> None:
+def test_discover_builtin_doro_without_hardcoding(registry: CharacterRegistry) -> None:
     ids = registry.ids()
     assert "doro" in ids
-    assert "demo_pup" in ids
-    assert len(ids) >= 2
+    assert "demo_pup" not in ids
 
     doro = registry.get("doro")
-    pup = registry.get("demo_pup")
     assert doro.display_name == "Doro"
-    assert pup.display_name == "Demo Pup"
-    assert doro.model.trigger_token != pup.model.trigger_token
     assert doro.backends.local_comfyui is not None
-    assert pup.backends.local_comfyui is not None
-    assert doro.backends.local_comfyui.lora_asset_id != (
-        pup.backends.local_comfyui.lora_asset_id
-    )
 
 
 def test_doro_v1_release_metadata_is_pinned(registry: CharacterRegistry) -> None:
@@ -48,7 +41,7 @@ def test_doro_v1_release_metadata_is_pinned(registry: CharacterRegistry) -> None
     assert doro.model.lora_size_bytes == 85_439_124
     assert doro.model.lora_sha256 == "d7366dabecc111aff074e44d264d326f9e0b5f3a79198ee93e1399d54e40c1c0"
     assert doro.model.trigger_token == "drx_doro"
-    assert doro.model.default_weight == 0.85
+    assert doro.model.default_weight == 1.0
     assert doro.defaults.sampler == "Euler a"
     assert doro.distribution.status == "public_noncommercial_distribution"
     assert doro.distribution.license_cleared is True
@@ -73,8 +66,17 @@ def test_prompt_builder_uses_character_config(registry: CharacterRegistry) -> No
     assert ", ," not in built.positive
 
 
-def test_prompt_builder_second_character_differs(registry: CharacterRegistry) -> None:
-    pup = registry.get("demo_pup")
+def test_prompt_builder_second_character_differs(tmp_path: Path) -> None:
+    """第二角色仅作测试夹具，不随产品内置分发。"""
+    root = tmp_path / "chars"
+    (root / "demo_pup").mkdir(parents=True)
+    (root / "demo_pup" / "character.json").write_text(
+        (FIXTURE_PUP / "character.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    reg = CharacterRegistry()
+    reg.load(root)
+    pup = reg.get("demo_pup")
     built = PromptBuilder.build(
         pup,
         user_input="on a sofa",
@@ -105,7 +107,7 @@ def test_bad_json_is_skipped_with_readable_error(tmp_path: Path) -> None:
     good = mixed / "ok"
     good.mkdir()
     (good / "character.json").write_text(
-        (CHARACTERS_ROOT / "demo_pup" / "character.json").read_text(encoding="utf-8"),
+        (FIXTURE_PUP / "character.json").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
     # broken JSON
@@ -153,9 +155,7 @@ def test_duplicate_id_skips_second(tmp_path: Path) -> None:
     b = root / "b"
     a.mkdir(parents=True)
     b.mkdir(parents=True)
-    payload = json.loads(
-        (CHARACTERS_ROOT / "demo_pup" / "character.json").read_text(encoding="utf-8")
-    )
+    payload = json.loads((FIXTURE_PUP / "character.json").read_text(encoding="utf-8"))
     (a / "character.json").write_text(json.dumps(payload), encoding="utf-8")
     (b / "character.json").write_text(json.dumps(payload), encoding="utf-8")
     result = CharacterRegistry.discover(root)

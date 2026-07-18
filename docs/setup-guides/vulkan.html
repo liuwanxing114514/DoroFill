@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Vulkan / sd.cpp 实验安装说明书 — DoroFill</title>
+  <link rel="stylesheet" href="_style.css" />
+</head>
+<body>
+<main>
+  <h1>Vulkan / sd.cpp（实验）说明书</h1>
+  <p class="sub">可选实验路径。DoroFill <strong>不附带</strong>、也不推荐任意第三方预编译包；需自行按固定上游构建。</p>
+
+  <p class="req"><strong>硬件要求</strong>：带 Vulkan 的物理 GPU；状态为 experimental，不保证 SDXL 可用。</p>
+
+  <h2>1. 安装 Vulkan 运行时</h2>
+  <p>从 GPU 厂商官方页安装最新驱动（内含 Vulkan）：</p>
+  <p>
+    <a class="btn" href="https://www.nvidia.com/Download/index.aspx" target="_blank" rel="noopener">NVIDIA 驱动</a>
+    <a class="btn" href="https://www.amd.com/en/support" target="_blank" rel="noopener">AMD 驱动</a>
+    <a class="btn secondary" href="https://www.intel.com/content/www/us/en/download-center/home.html" target="_blank" rel="noopener">Intel 驱动</a>
+  </p>
+
+  <h2>2. 获取 stable-diffusion.cpp</h2>
+  <p>上游项目发布页可查看 release；Windows 上请优先按文档从源码构建，勿随意下载不明二进制：</p>
+  <p>
+    <a class="btn" href="https://github.com/leejet/stable-diffusion.cpp/releases" target="_blank" rel="noopener">sd.cpp Releases（官方发布页）</a>
+    <a class="btn secondary" href="https://github.com/leejet/stable-diffusion.cpp#build" target="_blank" rel="noopener">官方 Build 说明</a>
+  </p>
+  <ol>
+    <li>按项目 README 启用 Vulkan 后端编译。</li>
+    <li>将可执行文件路径写入 DoroFill 的 <code>config/sdcpp_runtime.json</code>（或安装目录对应配置）。</li>
+    <li>模型仍使用 safetensors checkpoint/LoRA，不做 GGUF 转换。</li>
+  </ol>
+
+  <h2>3. 建议</h2>
+  <ul>
+    <li>大多数用户应先完成 <strong>Diffusers + CUDA/ROCm</strong> 路径，而不是本实验路径。</li>
+    <li>Intel 核显 / 仅共享内存设备不会被自动推荐。</li>
+  </ul>
+
+  <div class="note">
+    完成后「重新检测」。若失败，使用设置页「导出错误报告」，不要向陌生群组发送未脱敏日志。
+  </div>
+
+  <p class="print-hint">提示：浏览器菜单「打印 → 另存为 PDF」可保存本说明书。</p>
+</main>
+</body>
+</html>

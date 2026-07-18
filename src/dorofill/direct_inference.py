@@ -2,7 +2,7 @@
 
 This backend is intentionally narrow: it is a workstation bridge for the frozen
 M4 Animagine XL 4.0 + 1500-step LoRA pair. It does not download, copy, or mutate model
-files, and it keeps the existing ComfyUI/cloud backends untouched.
+files. Standalone helper; product path uses GenerationService + Diffusers.
 """
 
 from __future__ import annotations

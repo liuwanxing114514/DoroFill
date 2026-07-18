@@ -66,16 +66,17 @@ def _character() -> CharacterPackage:
 
 
 def test_auto_prefers_local_when_ready() -> None:
-    local = FakeBackend("local_comfyui", healthy=True, support=True)
+    local = FakeBackend("local_diffusers", healthy=True, support=True)
     cloud = FakeBackend("cloud_huggingface", healthy=True, support=True)
     router = BackendRouter(local, cloud)
     d = router.select(_character(), mode=RuntimeMode.AUTO)
     assert d.backend is local
     assert "本地" in d.reason
+    assert "Diffusers" in d.reason or "diffusers" in d.reason.lower()
 
 
 def test_auto_falls_back_to_cloud() -> None:
-    local = FakeBackend("local_comfyui", healthy=False, support=False)
+    local = FakeBackend("local_diffusers", healthy=False, support=False)
     cloud = FakeBackend("cloud_huggingface", healthy=True, support=True)
     router = BackendRouter(local, cloud)
     d = router.select(_character(), mode=RuntimeMode.AUTO)
@@ -84,18 +85,20 @@ def test_auto_falls_back_to_cloud() -> None:
 
 
 def test_auto_setup_when_neither() -> None:
-    local = FakeBackend("local_comfyui", healthy=False, support=False)
+    local = FakeBackend("local_diffusers", healthy=False, support=False)
     cloud = FakeBackend("cloud_huggingface", healthy=False, support=False)
     router = BackendRouter(local, cloud)
     d = router.select(_character(), mode=RuntimeMode.AUTO)
     assert d.needs_setup
     assert d.setup_steps
+    assert not any("Comfy" in s for s in d.setup_steps)
 
 
 def test_local_mode_does_not_silently_use_cloud() -> None:
-    local = FakeBackend("local_comfyui", healthy=False, support=False)
+    local = FakeBackend("local_diffusers", healthy=False, support=False)
     cloud = FakeBackend("cloud_huggingface", healthy=True, support=True)
     router = BackendRouter(local, cloud)
     d = router.select(_character(), mode=RuntimeMode.LOCAL)
     assert d.needs_setup
     assert d.backend is None
+    assert not any("Comfy" in s for s in d.setup_steps)

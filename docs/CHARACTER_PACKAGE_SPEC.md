@@ -98,6 +98,8 @@ characters/
 }
 ```
 
+> M2.6+：运行时本地生成使用 Diffusers（`model.lora_path` / 注入 checkpoint）。`backends.local_comfyui` 仅为遗留只读字段（逻辑 ID）；新导出可省略。
+
 ## 4. 核心接口约束
 
 - `CharacterRegistry.discover(root)`：扫描角色目录并验证配置。
@@ -113,7 +115,7 @@ characters/
 - `schema_version` 必须是应用支持的版本。
 - `id` 只能包含小写字母、数字、下划线和短横线，并且全局唯一。
 - `display_name`、`model`、`prompt` 和 `capabilities` 必填。
-- `backends` 至少声明一个可用后端；声明支持的能力必须能映射到对应工作流或云模型。
+- `backends` / `model.lora_path` / 云配置须能支撑所声明能力；本地运行时走 Diffusers，不依赖 Comfy 工作流。
 - 本地 `lora_path` 与远程 `lora_repo` 至少配置一个，不能产生歧义。
 - Prompt 模板中只能出现允许的占位符。
 - 默认尺寸、步数和 LoRA 权重必须处于应用允许范围。

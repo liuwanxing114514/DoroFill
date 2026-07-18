@@ -13,6 +13,7 @@ dependencies = [
   "Pillow>=10.0",
   "gradio>=4.0",
   "pystray>=0.19",
+  "pywebview>=5.0",
 ]
 
 [project.optional-dependencies]
@@ -30,9 +31,12 @@ packages = ["src/dorofill"]
 [tool.hatch.build.targets.wheel.force-include]
 "characters" = "dorofill/_resources/characters"
 "config" = "dorofill/_resources/config"
-"workflows" = "dorofill/_resources/workflows"
 "schemas" = "dorofill/_resources/schemas"
+"assets/branding" = "dorofill/_resources/branding"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+  "a1_gpu: optional A1 ROCm Diffusers smoke; set DOROFILL_RUN_A1_GPU=1 to enable",
+]

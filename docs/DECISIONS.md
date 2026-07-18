@@ -99,3 +99,43 @@
 决定：硬件枚举不直接产生“支持”结论；候选后端使用统一状态和稳定错误码。未知硬件默认未验证，Vulkan 固定实验性。只有项目实际确认的 RX 9070 XT + ROCm/HIP 组合进入版本化兼容记录。
 
 原因：当前没有 NVIDIA、Intel Arc、Intel 核显 Vulkan、旧 AMD 或 Win10 GPU 实体机，不能用逻辑测试伪造全面兼容结果。安装器默认简体中文，诊断 JSON 只由用户复制且不自动上传。
+
+## 2026-07-18：M2.2 单 LoRA Diffusers 验证通过并冻结默认权重 1.0
+
+决定：在 A1 ROCm + Diffusers BF16 路径上，单 LoRA（Doro V1 1500-step）最小验证正式 `M2.2=PASS`。产品默认 LoRA 权重为 **1.0**；**0.7** 保留为较弱效果档位。调用方可显式传入 `0.0–1.0`。
+
+原因：人工目视确认 w=0.7 已具关键特征、w=1.0 角色一致性更强且无明显过拟合；w=0.0 与 unload 后 recovery 观感一致。自动门禁与显存释放证据见 `logs/m22_amd_diffusers_lora/`（不改写原始报告数值）。
+
+影响：后续业务封装以 Diffusers BF16 + 单 LoRA 为本地推理核心配方；完整 UI / 多 LoRA / 队列不在本决定范围内。正式说明见 `docs/M2_2_ACCEPTANCE_REPORT.md`。
+
+## 2026-07-18：LocalEngine 与 RuntimeMode 正交；默认仍为 Comfy
+
+决定：新增 `LocalEngine`（`comfy` | `diffusers`），与 `RuntimeMode`（`auto` | `local` | `cloud`）分开。默认 `LocalEngine=comfy`，保持现有 LOCAL=ComfyUI 语义。`LocalDiffusersBackend` 经 `GenerationService.set_local_engine` 正式可选接入；切换为事务式（先构造成功再 release/替换）。禁止 Comfy↔Diffusers 静默回退。
+
+原因：用户需要可选的进程内 Diffusers 路径，但不能破坏已发布的 Comfy 默认与「不静默失败」约定。
+
+边界：阶段 A 仅 Service/Router/测试/文档；UI、CLI、配置持久化、character schema、preflight 推荐矩阵另开阶段 B。
+
+## 2026-07-18：M2.4 阶段 B 最小 UI 接入 LocalEngine
+
+决定：设置页增加「本地引擎」选择（ComfyUI 默认 / 本地 Diffusers 实验）。切换走 `apply_local_engine_choice` → `set_local_engine`；失败回滚 Radio 并显示明确错误，不静默换后端。Diffusers 路径仅经 `build_app(diffusers_paths=...)` 注入。Diffusers 模式下生成前校验 LoRA 权重 `0.0–1.0`（不 clamp）。关闭时 `demo.unload` 与 `demo._dorofill_release_local` 指向同一 `release_local` 回调；launcher 在 `close` 前调用该属性。
+
+原因：在不破坏默认 Comfy 与不扩大配置面的前提下，提供可验收的进程内 Diffusers 入口。
+
+边界：无环境变量兜底、无 CLI、无持久化、无文件选择器、无 preflight/schema 变更。
+
+## 2026-07-18：M2.5 生成前必须预览并确认最终 Prompt
+
+决定：用户点击「开始生成」前，必须先通过「预览提示词」得到可编辑的 Final Positive / Final Negative，并以 UI 层 Snapshot 绑定当前表单指纹。生成时通过 `GenerateRequest.prompt_override` 注入当前 Final 文本；存在 override 时禁止再隐式调用 PromptBuilder。关键表单字段（自然语言、角色、情绪、动作、LoRA 权重、seed、尺寸/比例、steps、CFG 等）变化后预览变为 STALE，禁止生成直至重新预览。编辑 Final Prompt 本身不使快照失效。本地 Diffusers 与云端共用同一套预览/覆盖逻辑。
+
+原因：最终发给模型的 positive/negative 此前仅在生成后回显，用户无法在生成前确认或微调实际内容。
+
+边界：不改 DiffusersLoraSession / LocalDiffusersBackend / Router 语义；不自动调用大模型改写；不扩展自然语言转 Animagine tag；不调整 LoRA 默认权重。
+
+## 2026-07-18：M2.6 彻底移除 ComfyUI
+
+决定：DoroFill 正式本地后端仅保留进程内 Diffusers。删除 ComfyUI 产品能力、备用后端、兼容入口、HTTP 客户端、工作流资源、UI 控件与打包依赖。`LocalEngine` 仅保留 `diffusers`；旧配置 `local_engine=comfy` / `comfy_url` / `workflow_path` / `comfy_models_dir` 启动时忽略或迁移为 Diffusers，不因旧字段启动失败。`RuntimeMode` 仍为 AUTO / LOCAL / CLOUD：LOCAL = Diffusers；AUTO = Diffusers → Cloud；禁止任何隐藏 Comfy fallback。
+
+原因：M2.2–M2.5 已验证 Diffusers 为本地主路径；继续保留双本地引擎增加维护面与用户困惑，且与「进程内推理」产品方向冲突。
+
+影响：EXE / 源码启动均不要求 ComfyUI 目录或 `127.0.0.1:8188`。`character.json` 的 `backends.local_comfyui` 本轮仍可读（资产逻辑 ID），新导出不再写出该字段。

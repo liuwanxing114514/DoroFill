@@ -47,9 +47,23 @@ def test_prompt_builder_normalizes_free_input() -> None:
     assert "加班" in built.explanation or "标准化" in built.explanation
 
 
-def test_both_characters_share_builder() -> None:
+def test_builder_works_for_doro_and_fixture_character(tmp_path: Path) -> None:
+    """产品内置 doro + 测试夹具角色共用同一 PromptBuilder。"""
+    fixture = (
+        REPO_ROOT / "tests" / "fixtures" / "characters" / "demo_pup" / "character.json"
+    )
+    root = tmp_path / "chars"
+    (root / "doro").mkdir(parents=True)
+    (root / "demo_pup").mkdir(parents=True)
+    (root / "doro" / "character.json").write_text(
+        (CHARACTERS_ROOT / "doro" / "character.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (root / "demo_pup" / "character.json").write_text(
+        fixture.read_text(encoding="utf-8"), encoding="utf-8"
+    )
     registry = CharacterRegistry()
-    registry.load(CHARACTERS_ROOT)
+    registry.load(root)
     for cid in ("doro", "demo_pup"):
         built = PromptBuilder.build(
             registry.get(cid),

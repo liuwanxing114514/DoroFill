@@ -1,13 +1,15 @@
 # 运行方式与模型分发
 
-最后更新：2026-07-14
+最后更新：2026-07-18
+
+DoroFill 自 M2.6 起使用进程内 Diffusers，本地生成不再依赖 ComfyUI。
 
 ## 1. 当前架构决定
 
 项目采用“本地优先 + 用户自带 Key（BYOK）兜底”：
 
-1. 优先检测本地 ComfyUI、GPU、显存及目标工作流所需模型。
-2. 本地条件满足时直接本地生成，不要求 API Key。
+1. 优先检测本地 Diffusers 资产、GPU、显存。
+2. 本地条件满足时直接进程内生成，不要求 API Key。
 3. 本地不可用时引导选择云提供商并填写自己的 Key。
 4. CPU 环境仍可使用 Prompt、加字、格式转换、GIF 和 ZIP 导出。
 5. 项目方不运行常驻付费 GPU；公开页面仅承担轻量界面、配置和安装引导。
@@ -22,17 +24,32 @@ if cloud_credentials and cloud_backend.supports(character, task):
 raise SetupRequired(missing_requirements)
 ```
 
-不能仅根据显存决定路由；还必须检查后端、checkpoint、LoRA、工作流和任务类型是否匹配。
+不能仅根据显存决定路由；还必须检查后端、checkpoint、LoRA 和任务类型是否匹配。
+
+### RuntimeMode 与 LocalEngine
+
+| 概念 | 含义 | 取值 |
+|---|---|---|
+| **RuntimeMode** | 本地 / 云**路由偏好** | `auto` / `local` / `cloud` |
+| **LocalEngine** | Router `local` 槽位的**本地实现** | 仅 `diffusers`（M2.6+） |
+
+约束：
+
+- LOCAL = Diffusers；AUTO = Diffusers → Cloud；LOCAL 失败不走云。
+- 禁止任何 Comfy / 隐藏本地 fallback。
+- 旧配置 `local_engine=comfy` 启动时迁移为 `diffusers` 并写 migration 日志。
+- Diffusers 路径经 `build_app(diffusers_paths=...)` / `GenerationService` 注入；缺少 paths 时仍可启动，本地显示未就绪。
+- 关闭时 `release_local`（unload 与 launcher 共用同一幂等回调）。
 
 ## 2. MVP 后端
 
-### 本地：ComfyUI API
+### 本地：Diffusers BF16 + 单 LoRA（唯一本地引擎）
 
-- 默认地址：`http://127.0.0.1:8188`。
-- 图片：Animagine XL 4.0 或兼容 SDXL checkpoint + 独立角色 LoRA。
-- 视频：后续接 LTX-Video 工作流，不属于第一版完成条件。
-- 本地 Gradio 应用负责健康检查、工作流参数注入、提交、轮询和结果读取。
-- 远程公开页面通常不能可靠访问用户的 `localhost`，因此本地生成应通过本地启动器完成。
+- 代码：`dorofill.inference.DiffusersLoraSession` + `LocalDiffusersBackend`；经 `LocalEngine.DIFFUSERS` 接入 `GenerationService` / Router（已接 UI）。
+- 配方：SDXL `from_single_file`、固定 `bfloat16`、设备默认 `cuda:0`、同进程复用 pipeline、单 LoRA。
+- 产品默认 LoRA 权重：**1.0**（调用方显式范围 `0.0–1.0`；`0.7` 为较弱可选档位）。
+- 角色包 `characters/doro/character.json` 的 `model.default_weight` 与此对齐为 `1.0`。
+- 验收与冻结：`docs/M2_2_ACCEPTANCE_REPORT.md`。
 
 ### 云端：BYOK
 
@@ -44,11 +61,10 @@ raise SetupRequired(missing_requirements)
 ## 3. 运行模式 UI
 
 ```text
-生成方式：[自动选择（推荐）]
+生成方式：[自动选择（推荐） / 本地生成 / 云 API]
 
-本地生成
-  ComfyUI 地址：http://127.0.0.1:8188
-  [检测连接] [扫描模型]
+本地生成 = 进程内 Diffusers
+自动模式 = Diffusers → 云 API
 
 云 API
   提供商：[Hugging Face / 后续适配器]
@@ -56,7 +72,7 @@ raise SetupRequired(missing_requirements)
   [验证 Key] [清除 Key]
 ```
 
-自动模式的优先级为：可用本地后端 → 已配置且支持当前角色的云后端 → 显示配置向导。
+`RuntimeMode` 表示自动 / 本地 / 云偏好。自动模式优先级：本地 Diffusers 可用 → 已配置且支持当前角色的云后端 → 配置向导。
 
 保守硬件提示：
 
@@ -72,7 +88,7 @@ AMD、NVIDIA 和不同操作系统的实际兼容性不同，检测结果必须�
 
 ## 4. 安装包与模型体积
 
-- 默认安装包只包含程序、工作流、Schema、字体/导出资源和示例配置。
+- 默认安装包只包含程序、Schema、字体/导出资源和示例配置。
 - Animagine XL/SDXL 完整 checkpoint 通常为数 GB，不进入默认安装包。
 - 角色 LoRA 通常约几十到数百 MB，作为独立角色包安装。
 - 视频模型为数 GB 或更大，只在用户启用视频功能时下载。
@@ -87,11 +103,10 @@ DoroToolData/
 │  ├─ loras/
 │  └─ video/
 ├─ characters/
-├─ workflows/
 └─ downloads/
 ```
 
-如果用户已有 ComfyUI，优先扫描其 `models/checkpoints`、`models/loras` 等目录，避免复制模型。额外路径通过配置声明，不移动或删除用户已有文件。
+可扫描用户 `models/checkpoints`、`models/loras` 等目录，避免复制模型。额外路径通过配置声明，不移动或删除用户已有文件。
 
 ## 5. 第一版推荐模型
 
@@ -204,14 +219,14 @@ Windows 原生 ROCm 训练兼容性仍需以实际脚本验证。稳定训练优
 ## 10. M5 启动与故障边界
 
 - CPU 配置/演示入口：`scripts/start_dorofill.ps1 -DemoOnly`。该模式禁用生成按钮，不运行也不模拟 SDXL；仍可查看配置、上传样图、加字和导出。
-- 本地模式只连接用户已经启动的 ComfyUI，不新建常驻 GPU 服务。模型按 ComfyUI 返回的 checkpoint/LoRA 列表检测，不移动或删除已有文件。
+- 本地模式在进程内加载 Diffusers，不新建常驻外部 GPU 服务。模型按文件系统与注入路径检测，不移动或删除已有文件。
 - Doro V1 在可信清单中只有大小与 SHA-256，没有公开下载源，因此不进入一键下载；可用 `ModelManager.register_existing()` 校验并登记现有文件且不复制。
-- SHA 不符时拒绝登记/导入；缺模型时只给出安装、手动导入或 ComfyUI 路径指引。
+- SHA 不符时拒绝登记/导入；缺模型时只给出安装、手动导入或 Diffusers 资产路径指引。
 - CPU 或无 GPU 环境不得选择本地 SDXL 作为可用后端；可以使用 CPU 演示入口或角色明确支持的 BYOK 云后端。
 
 ## 11. M6.5 Windows 后端 preflight
 
-- 外部 ComfyUI 完全就绪时优先，即使 DoroFill 自身没有 torch/GPU runtime，也显示“由外部 ComfyUI 提供 GPU 后端”。
+- 本地 Diffusers 资产就绪且 runtime 可用时优先；否则引导云 API 或安装 PyTorch。
 - CUDA、Intel XPU、AMD ROCm/HIP 必须同时匹配硬件、PyTorch runtime 和小张量分配；检测阶段不加载完整模型。
 - Intel Arc 的 XPU 优先于 Vulkan；Intel 核显的共享内存不当作独立显存，也不会据此自动推荐 SDXL。
 - AMD 设备存在但 HIP 不可用时状态为 `setup_required`，明确提醒 Windows 下并非所有 AMD 卡都支持当前 ROCm 组合。
@@ -219,3 +234,9 @@ Windows 原生 ROCm 训练兼容性仍需以实际脚本验证。稳定训练优
 - BYOK 只复用 Hugging Face 适配器；角色缺少云端 LoRA 映射时为 `unsupported`，不退化成普通生成。
 
 Vulkan 后端 ID 为 `local_sdcpp_vulkan`。上游固定为 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) commit `a8a91b24cdf18a3e415d7f2a28f69b5be8a17700`，MIT。M6.5 没有审计并信任任何预编译 Windows Vulkan 包，因此 canonical binary URL、大小和 SHA 留空并明确采用“独立环境从固定 commit 构建”；二进制不得进入 Git。调用始终使用参数数组和 `shell=False`，支持中文/空格路径，复用现有 safetensors checkpoint/LoRA，不做 GGUF 转换。状态保持 experimental/available_unverified。
+
+## 12. M6.6 桌面壳与自助安装边界
+
+- Windows 产品入口以 pywebview 内嵌本地 Gradio，托盘驻留；开发入口仍可用浏览器。
+- 本地生成依赖（CUDA/ROCm runtime、Vulkan/sd.cpp、基座模型）由用户**自行安装**；应用只做探测、解释推荐与设置页引导，不提供应用内下载器。
+- 界面专有名词保持英文原名（如 Hugging Face、CUDA、Diffusers）；顶栏标题为「Doro 表情生成器」，不附带副标题免责声明条。

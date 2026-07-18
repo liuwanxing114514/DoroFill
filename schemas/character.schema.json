@@ -2,7 +2,7 @@
   "$defs": {
     "BackendsConfig": {
       "additionalProperties": false,
-      "description": "至少一个可用后端：本地工作流，或已配置的 cloud。",
+      "description": "后端声明。local_comfyui 为 M2.6 前遗留只读字段；运行时本地生成使用 Diffusers（model.lora_path）与/或已配置的 cloud。",
       "properties": {
         "local_comfyui": {
           "anyOf": [
@@ -166,7 +166,7 @@
     },
     "LocalComfyUIBackend": {
       "additionalProperties": false,
-      "description": "本地 ComfyUI 映射：工作流与资产 ID，供后续 Router/ModelManager 使用。",
+      "description": "遗留本地映射（工作流与资产 ID）。M2.6+ 运行时不读取；新导出可省略。",
       "properties": {
         "workflow": {
           "title": "Workflow",

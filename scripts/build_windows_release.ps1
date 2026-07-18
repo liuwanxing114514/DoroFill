@@ -34,14 +34,24 @@ if (Test-Path -LiteralPath $Stage) {
 }
 New-Item -ItemType Directory -Force -Path $Work, $Stage, (Join-Path $Repo "release\m65") | Out-Null
 
+$IconIco = Join-Path $Repo "assets\branding\doro-icon.ico"
+if (-not (Test-Path -LiteralPath $IconIco)) {
+    & $BuildPython (Join-Path $Repo "scripts\make_brand_icons.py")
+    if ($LASTEXITCODE -ne 0) { throw "Brand icon generation failed" }
+}
 & $BuildPython -m PyInstaller --noconfirm --clean --windowed --onedir `
     --name DoroFill --paths (Join-Path $Repo "src") `
     --distpath $PyDist --workpath $PyWork --specpath $Work `
-    --collect-all gradio --collect-all pystray --collect-all safehttpx --collect-all groovy `
+    --icon $IconIco `
+    --collect-all gradio --collect-all pystray --collect-all pywebview --collect-all safehttpx --collect-all groovy `
     (Join-Path $Repo "src\dorofill\windows_launcher.py")
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 
 Copy-Item -Path (Join-Path $PyDist "DoroFill\*") -Destination $Stage -Recurse -Force
+New-Item -ItemType Directory -Force -Path (Join-Path $Stage "resources\branding") | Out-Null
+Copy-Item -LiteralPath (Join-Path $Repo "assets\branding\doro-icon.png") -Destination (Join-Path $Stage "resources\branding") -Force
+Copy-Item -LiteralPath (Join-Path $Repo "assets\branding\doro-icon.ico") -Destination (Join-Path $Stage "resources\branding") -Force
+Copy-Item -LiteralPath (Join-Path $Repo "assets\branding\doro-header.png") -Destination (Join-Path $Stage "resources\branding") -Force
 $OptionalGradioSamples = @(
     (Join-Path $Stage "_internal\gradio\media_assets"),
     (Join-Path $Stage "_internal\gradio\test_data")
@@ -54,8 +64,9 @@ foreach ($SamplePath in $OptionalGradioSamples) {
     }
 }
 New-Item -ItemType Directory -Force -Path `
-    (Join-Path $Stage "resources\config"), (Join-Path $Stage "resources\workflows"), `
-    (Join-Path $Stage "resources\schemas"), (Join-Path $Stage "characters\builtin\doro"), `
+    (Join-Path $Stage "resources\config"), `
+    (Join-Path $Stage "resources\schemas"), (Join-Path $Stage "resources\setup-guides"), `
+    (Join-Path $Stage "characters\builtin\doro"), `
     (Join-Path $Stage "characters\installed"), (Join-Path $Stage "models\checkpoints"), `
     (Join-Path $Stage "models\loras"), (Join-Path $Stage "packages"), `
     (Join-Path $Stage "state"), (Join-Path $Stage "logs"), (Join-Path $Stage "outputs") | Out-Null
@@ -63,8 +74,8 @@ Copy-Item -LiteralPath (Join-Path $Repo "config\model_catalog.json") -Destinatio
 Copy-Item -LiteralPath (Join-Path $Repo "config\export.json") -Destination (Join-Path $Stage "resources\config") -Force
 Copy-Item -LiteralPath (Join-Path $Repo "config\hardware_compatibility.json") -Destination (Join-Path $Stage "resources\config") -Force
 Copy-Item -LiteralPath (Join-Path $Repo "config\sdcpp_runtime.json") -Destination (Join-Path $Stage "resources\config") -Force
-Copy-Item -LiteralPath (Join-Path $Repo "workflows\sdxl_lora.json") -Destination (Join-Path $Stage "resources\workflows") -Force
 Copy-Item -LiteralPath (Join-Path $Repo "schemas\character.schema.json") -Destination (Join-Path $Stage "resources\schemas") -Force
+Copy-Item -LiteralPath (Join-Path $Repo "docs\setup-guides\*") -Destination (Join-Path $Stage "resources\setup-guides") -Force
 Copy-Item -LiteralPath (Join-Path $Repo "characters\doro\character.json") -Destination (Join-Path $Stage "characters\builtin\doro") -Force
 Copy-Item -LiteralPath $Lora.FullName -Destination (Join-Path $Stage "models\loras\doro_m4_v1_rank16_step1500.safetensors") -Force
 Set-Content -LiteralPath (Join-Path $Stage ".dorofill-install-root") -Value "DoroFill 0.6.5" -Encoding UTF8

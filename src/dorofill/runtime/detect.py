@@ -1,4 +1,4 @@
-"""GPU / ComfyUI / 资产环境检测。"""
+"""GPU / Diffusers asset environment detection."""
 
 from __future__ import annotations
 
@@ -8,9 +8,12 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from dorofill.comfyui.capability import CapabilityChecker, CapabilityReport
-from dorofill.comfyui.client import ComfyUIClient
+from dorofill.inference.diffusers_lora import DiffusersPaths
 from dorofill.models import CharacterPackage
+from dorofill.runtime.local_capability import (
+    CapabilityReport,
+    LocalCapabilityChecker,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -42,8 +45,8 @@ class EnvironmentReport:
     """一次完整运行检测的汇总。"""
 
     gpu: GpuInfo
-    comfy_url: str
-    comfy_healthy: bool
+    local_engine: str
+    local_healthy: bool
     character_id: str | None
     local_capability: CapabilityReport | None
     vram_hint: str
@@ -65,10 +68,10 @@ class EnvironmentReport:
         else:
             parts.append(self.gpu.note or "未检测到可用 GPU")
         parts.append(self.vram_hint)
-        if self.comfy_healthy:
-            parts.append(f"ComfyUI 已连接 ({self.comfy_url})")
+        if self.local_healthy:
+            parts.append(f"本地 Diffusers 就绪 ({self.local_engine})")
         else:
-            parts.append(f"ComfyUI 未连接 ({self.comfy_url})")
+            parts.append(f"本地 Diffusers 未就绪 ({self.local_engine})")
         if self.local_capability is not None:
             parts.append(self.local_capability.summary())
         parts.append(
@@ -80,42 +83,43 @@ class EnvironmentReport:
 
 @dataclass
 class EnvironmentProbe:
-    """聚合 GPU 提示、ComfyUI 健康与角色本地能力。"""
+    """聚合 GPU 提示与角色本地 Diffusers 能力（无外部 HTTP）。"""
 
-    client: ComfyUIClient
-    checker: CapabilityChecker
+    checker: LocalCapabilityChecker
+    local_engine: str = "diffusers"
 
     def probe(
         self,
         character: CharacterPackage | None = None,
         *,
-        skip_network: bool = False,
+        skip_network: bool = False,  # noqa: ARG002 — always offline since M2.6
     ) -> EnvironmentReport:
         gpu = detect_gpu()
         hint = vram_hint_for(gpu.vram_mb if gpu.available else None)
         messages: list[str] = []
         cap: CapabilityReport | None = None
 
-        if skip_network:
-            healthy = False
-            messages.append("已跳过 ComfyUI 网络探测")
-            if character is not None:
-                cap = self.checker.check_character(
-                    character, require_lora_file=False, skip_network=True
-                )
+        if character is not None:
+            cap = self.checker.check_character(
+                character,
+                require_lora_file=True,
+                skip_network=True,
+            )
+            healthy = bool(cap.ready)
         else:
-            healthy = self.client.health_check()
-            if character is not None:
-                # check_character 内会再次健康检查并拉模型列表（有缓存）
-                cap = self.checker.check_character(
-                    character, require_lora_file=True, skip_network=False
-                )
-                healthy = cap.healthy or healthy
+            paths = self.checker.paths
+            healthy = bool(
+                paths is not None
+                and Path(paths.checkpoint).is_file()
+                and (Path(paths.config_dir) / "model_index.json").is_file()
+            )
+            if not healthy:
+                messages.append("未配置或未找到 Diffusers 模型资产")
 
         return EnvironmentReport(
             gpu=gpu,
-            comfy_url=self.client.base_url,
-            comfy_healthy=healthy,
+            local_engine=self.local_engine,
+            local_healthy=healthy,
             character_id=character.id if character else None,
             local_capability=cap,
             vram_hint=hint,
@@ -185,7 +189,10 @@ def _detect_gpu_uncached() -> GpuInfo:
 
     return GpuInfo(
         available=False,
-        note="未检测到独显 GPU；本地 SDXL 推理不可用，请用云 API 或安装/启动 ComfyUI+GPU",
+        note=(
+            "未检测到独显 GPU；本地 SDXL（Diffusers）推理不可用，"
+            "请用云 API 或安装 CUDA/ROCm 后重试"
+        ),
     )
 
 
@@ -205,3 +212,12 @@ def vram_hint_for(vram_gb_or_mb: int | None) -> str:
 def free_disk_bytes(path: Path) -> int:
     usage = shutil.disk_usage(path if path.exists() else path.parent)
     return int(usage.free)
+
+
+def unconfigured_diffusers_paths() -> DiffusersPaths:
+    """Placeholder paths so the local slot can boot without Comfy / HTTP."""
+    root = Path("__dorofill_unconfigured__")
+    return DiffusersPaths(
+        checkpoint=root / "model.safetensors",
+        config_dir=root,
+    )

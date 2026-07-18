@@ -8,6 +8,7 @@ from dorofill.models import CharacterPackage
 from dorofill.normalize import NormalizedInput, normalize_user_input
 from dorofill.prompt import BuiltPrompt, PromptBuilder
 from dorofill.registry import CharacterRegistry, DiscoverResult
+from dorofill.runtime.local_engine import LocalEngine
 from dorofill.runtime.modes import RuntimeMode
 from dorofill.text_overlay import TextOverlayRequest, apply_text_overlay
 
@@ -21,6 +22,7 @@ __all__ = [
     "GenerateRequest",
     "GenerateResult",
     "GenerationService",
+    "LocalEngine",
     "LocalHistoryStore",
     "NormalizedInput",
     "PromptBuilder",

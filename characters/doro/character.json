@@ -13,7 +13,7 @@
     "lora_size_bytes": 85439124,
     "lora_sha256": "d7366dabecc111aff074e44d264d326f9e0b5f3a79198ee93e1399d54e40c1c0",
     "trigger_token": "drx_doro",
-    "default_weight": 0.85
+    "default_weight": 1.0
   },
   "prompt": {
     "template": "{trigger}, {base_prompt}, {user_prompt}, {emotion}, {action}",

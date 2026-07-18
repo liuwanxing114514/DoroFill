@@ -34,7 +34,17 @@ def _runtime(runtime_id: str, available: bool = True, code: str | None = None) -
 
 
 def _evaluate(gpus: list[GPUFact], runtimes: list[RuntimeFact], **kwargs):
-    return evaluate_candidates(gpus=gpus, runtimes=runtimes, external_ready=kwargs.get("external_ready", False), external_reason="test", assets_ready=kwargs.get("assets_ready", True), cloud_supported=kwargs.get("cloud_supported", False), os_support="supported", compatibility=kwargs.get("compatibility", {}), last_success=kwargs.get("last_success"))
+    return evaluate_candidates(
+        gpus=gpus,
+        runtimes=runtimes,
+        local_diffusers_ready=kwargs.get("local_diffusers_ready", False),
+        local_diffusers_reason=kwargs.get("local_diffusers_reason", "test"),
+        assets_ready=kwargs.get("assets_ready", True),
+        cloud_supported=kwargs.get("cloud_supported", False),
+        os_support="supported",
+        compatibility=kwargs.get("compatibility", {}),
+        last_success=kwargs.get("last_success"),
+    )
 
 
 @pytest.mark.parametrize(
@@ -51,9 +61,14 @@ def test_backend_matrix(gpu: GPUFact, runtime: RuntimeFact, backend: str, status
     assert next(c for c in candidates if c.backend_id == backend).status is status
 
 
-def test_external_comfy_ready_wins_without_local_runtime() -> None:
-    _, rec = _evaluate([], [_runtime("vulkan", False)], external_ready=True)
-    assert rec.backend_id == "external_comfyui"
+def test_local_diffusers_ready_wins_without_local_runtime() -> None:
+    _, rec = _evaluate(
+        [],
+        [_runtime("vulkan", False)],
+        local_diffusers_ready=True,
+        local_diffusers_reason="paths ok",
+    )
+    assert rec.backend_id == "local_diffusers"
 
 
 def test_intel_arc_xpu_precedes_vulkan_and_vulkan_is_experimental() -> None:
@@ -144,3 +159,7 @@ def test_pinned_sdcpp_and_chinese_installer_metadata() -> None:
     assert runtime["binary"]["distribution"] == "build_from_source"
     installer = (repo / "installer" / "DoroFill.iss").read_text(encoding="utf-8")
     assert "ChineseSimplified.isl" in installer and "ShowLanguageDialog=no" in installer
+    assert "AppMutex=Local\\DoroFill.Application.6" in installer
+    assert "TerminateDoroFillProcesses" in installer
+    launcher = (repo / "src" / "dorofill" / "windows_launcher.py").read_text(encoding="utf-8")
+    assert "DoroFill.Application.6" in launcher

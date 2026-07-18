@@ -11,26 +11,58 @@ import json
 import logging
 import os
 import random
+import sys
+import time
+import webbrowser
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from PIL import Image
 
-from dorofill.comfyui.client import ComfyUIClient
 from dorofill.credentials import SessionCredentialStore
-from dorofill.doropack import DoroPackManager
 from dorofill.export_config import load_export_config
 from dorofill.export_io import LocalHistoryStore, WATERMARK_ENABLED
 from dorofill.fonts import resolve_font_path
 from dorofill.generation import ASPECT_RATIOS, GenerateRequest, GenerationService
+from dorofill.hardware.models import HardwareReport
 from dorofill.hardware.service import HardwareEnvironmentService, format_report
+from dorofill.inference.diffusers_lora import DiffusersPaths
 from dorofill.model_manager.catalog import ModelCatalog
 from dorofill.model_manager.manager import ModelManager
 from dorofill.paths import layout_for
 from dorofill.registry import CharacterRegistry
+from dorofill.runtime.config_migration import (
+    migrate_runtime_settings,
+    strip_comfy_fields_for_save,
+)
+from dorofill.runtime.local_engine import LocalEngine
 from dorofill.runtime.modes import RuntimeMode
+from dorofill.runtime.router import RouteDecision
 from dorofill.text_overlay import TextOverlayRequest
+from dorofill.ui_builtin_assets import (
+    build_builtin_asset_rows,
+    format_builtin_asset_status_html,
+)
+from dorofill.ui_local_engine import validate_ui_lora_weight_for_engine
+from dorofill.ui_prompt_preview import (
+    PromptPreviewSnapshot,
+    PromptPreviewState,
+    build_preview_fingerprint,
+    build_prompt_override_from_final_text,
+    can_generate_from_preview,
+    create_prompt_preview_snapshot,
+    format_preview_metadata_line,
+    mark_preview_stale_if_needed,
+    prompt_preview_status_label,
+)
+from dorofill.ui_setup import (
+    action_buttons_for_report,
+    format_detect_status,
+    format_status_pill,
+    resolve_setup_guide,
+    summary_for_report,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -38,18 +70,856 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_RESOURCE_ROOT = Path(__file__).resolve().parent / "_resources"
 RESOURCE_ROOT = REPO_ROOT if (REPO_ROOT / "characters").is_dir() else PACKAGE_RESOURCE_ROOT
 DEFAULT_CHARACTERS = RESOURCE_ROOT / "characters"
-DEFAULT_COMFY_URL = "http://127.0.0.1:8188"
 DEFAULT_CATALOG = RESOURCE_ROOT / "config" / "model_catalog.json"
 DEFAULT_EXPORT_CONFIG = RESOURCE_ROOT / "config" / "export.json"
 DEFAULT_HARDWARE_COMPATIBILITY = RESOURCE_ROOT / "config" / "hardware_compatibility.json"
 DEFAULT_DATA_ROOT = REPO_ROOT / "DoroToolData"
 DEFAULT_HISTORY_ROOT = REPO_ROOT / "outputs" / "history"
 
-DISCLAIMER = "非官方 · 非商业粉丝实验"
 DEMO_ONLY_NOTICE = (
     "**CPU 配置/演示模式**：不会运行或模拟 SDXL，生成按钮已禁用。"
-    "你仍可检测配置、查看模型清单、上传本地样图、加字并导出 PNG/GIF/ZIP。"
+    "你仍可检测配置、查看内置资产就绪状态、上传本地样图、加字并导出 PNG/GIF/ZIP。"
 )
+
+UI_CSS = """
+:root {
+  --color-bg-page: #f7f2f5;
+  --color-bg-card: #ffffff;
+  --color-bg-soft: #fff9fb;
+  --color-bg-brand-soft: #fdf2f8;
+  --color-bg-brand: #fce7f3;
+  --color-brand: #ec4899;
+  --color-brand-hover: #db2777;
+  --color-brand-active: #be185d;
+  --color-text-primary: #242027;
+  --color-text-secondary: #6f6670;
+  --color-text-muted: #9b929b;
+  --color-border: #e9e1e6;
+  --color-divider: #f1eaee;
+  --color-success: #16a34a;
+  --color-success-bg: #f0fdf4;
+  --color-warning-bg: #fffbeb;
+  --color-danger: #dc2626;
+  --color-danger-bg: #fef2f2;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --btn-h: 38px;
+  --font-label: 14px;
+}
+:root, body, .gradio-container {
+  font-family: "Microsoft YaHei", "PingFang SC", system-ui, -apple-system,
+    "Segoe UI", Inter, BlinkMacSystemFont, sans-serif !important;
+  color: var(--color-text-primary) !important;
+  font-size: 14px !important;
+}
+html, body {
+  height: auto !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  margin: 0 !important;
+}
+/* Chromium / WebView2：保持可拖动的可见滚动条，避免双层裁切 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #d4a5b8 transparent;
+}
+*::-webkit-scrollbar {
+  width: 12px !important;
+  height: 12px !important;
+}
+*::-webkit-scrollbar-thumb {
+  background: #d4a5b8 !important;
+  border-radius: 8px !important;
+  border: 3px solid transparent !important;
+  background-clip: content-box !important;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: #c4849e !important;
+  background-clip: content-box !important;
+}
+*::-webkit-scrollbar-track {
+  background: transparent !important;
+}
+.gradio-container, .gradio-container .prose, .gradio-container input,
+.gradio-container textarea, .gradio-container select, .gradio-container button {
+  font-size: 14px !important;
+}
+.gradio-container {
+  width: 100% !important;
+  max-width: min(1480px, 100%) !important;
+  margin: 0 auto !important;
+  background: var(--color-bg-page) !important;
+  padding-top: 20px !important;
+  padding-bottom: 28px !important;
+  padding-left: clamp(20px, 2.8vw, 40px) !important;
+  padding-right: clamp(20px, 2.8vw, 40px) !important;
+  box-sizing: border-box !important;
+}
+.dorofill-app {
+  background: transparent !important; gap: var(--space-4) !important; padding: 0 !important;
+  width: 100% !important; max-width: 100% !important;
+}
+.dorofill-app.dorofill-settings {
+  gap: var(--space-4) !important;
+  max-width: min(1560px, 100%) !important;
+  margin: 0 auto !important;
+}
+
+/* —— Header —— */
+#dorofill-header {
+  display: flex !important; align-items: center !important; margin: 0 !important;
+  gap: 12px !important; flex-wrap: wrap !important;
+}
+.dorofill-header-brand {
+  display: flex !important; align-items: center !important; gap: 10px !important;
+  flex: 0 0 auto !important; min-width: 0 !important; margin: 0 !important;
+  flex-wrap: nowrap !important;
+}
+.dorofill-header-logo {
+  flex: 0 0 auto !important; width: 40px !important; max-width: 40px !important; margin: 0 !important;
+}
+.dorofill-header-logo, .dorofill-header-logo .image-container,
+.dorofill-header-logo img {
+  width: 40px !important; height: 40px !important; min-width: 40px !important;
+  border-radius: 10px !important; overflow: hidden !important; padding: 0 !important;
+  background: transparent !important; border: none !important; box-shadow: none !important;
+}
+.dorofill-header-title {
+  flex: 0 0 auto !important; min-width: 10.5em !important; max-width: none !important;
+  margin: 0 !important; justify-content: center !important;
+}
+.dorofill-title, .dorofill-title .prose, .dorofill-title h1 {
+  white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important;
+}
+.dorofill-title h1 {
+  font-size: 20px !important; margin: 0 !important; color: var(--color-text-primary) !important;
+  font-weight: 700 !important; letter-spacing: -0.02em !important; line-height: 1.2 !important;
+}
+.dorofill-header-status {
+  display: flex !important; align-items: center !important; justify-content: flex-end !important;
+  flex: 1 1 180px !important; min-width: 140px !important; margin: 0 !important;
+}
+.dorofill-header-actions {
+  display: flex !important; align-items: center !important; justify-content: flex-end !important;
+  flex: 0 0 auto !important; margin-left: auto !important;
+}
+.dorofill-header-actions button,
+button.dorofill-btn-secondary {
+  min-height: 36px !important; height: 36px !important; padding: 0 14px !important;
+  border-radius: var(--radius-sm) !important; font-size: 13px !important; font-weight: 500 !important;
+  background: var(--color-bg-card) !important; border: 1px solid var(--color-border) !important;
+  color: var(--color-text-primary) !important; box-shadow: none !important;
+}
+.dorofill-header-actions button:hover,
+button.dorofill-btn-secondary:hover {
+  background: var(--color-bg-brand-soft) !important; border-color: #f0a8c8 !important;
+}
+.dorofill-status-pill,
+.dorofill-status-pill.block,
+.dorofill-status-pill .block,
+.dorofill-status-pill .wrap {
+  background: transparent !important; border: none !important; box-shadow: none !important;
+  padding: 0 !important; margin: 0 !important; min-width: 0 !important;
+}
+.dorofill-status-pill-inner {
+  display: inline-flex !important; align-items: center !important;
+  border-radius: 999px !important;
+  font-size: 13px !important; font-weight: 600 !important; line-height: 1.3 !important;
+  padding: 6px 12px !important; text-align: left !important;
+  white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important;
+  max-width: 100% !important; box-shadow: none !important;
+}
+.dorofill-status-pill .dorofill-status-pill-inner.dorofill-status-neutral {
+  background: #ffffff !important; border: 1px solid var(--color-border) !important;
+  color: var(--color-text-secondary) !important;
+}
+.dorofill-status-pill .dorofill-status-pill-inner.dorofill-status-success {
+  background: var(--color-success-bg) !important; border: 1px solid #bbf7d0 !important;
+  color: var(--color-success) !important;
+}
+.dorofill-status-pill .dorofill-status-pill-inner.dorofill-status-warning {
+  background: var(--color-warning-bg) !important; border: 1px solid #fcd34d !important;
+  color: #b45309 !important;
+}
+.dorofill-status-pill .dorofill-status-pill-inner.dorofill-status-brand {
+  background: var(--color-bg-brand-soft) !important; border: 1px solid #f9a8d4 !important;
+  color: var(--color-brand-active) !important;
+}
+
+/* —— Main two columns —— */
+.dorofill-main-row {
+  align-items: flex-start !important; gap: var(--space-4) !important; margin: 0 !important;
+  flex-wrap: nowrap !important; flex-direction: row !important;
+}
+.dorofill-col-left {
+  flex: 46 1 0 !important; min-width: 0 !important; max-width: none !important;
+  width: auto !important;
+}
+.dorofill-col-right {
+  flex: 54 1 0 !important; min-width: 0 !important; max-width: none !important;
+  width: auto !important; gap: 12px !important;
+}
+.dorofill-col-right > .accordion {
+  margin: 0 !important; border: 1px solid var(--color-border) !important;
+  border-radius: var(--radius-sm) !important; overflow: hidden !important;
+  background: var(--color-bg-card) !important;
+}
+.dorofill-col-right > .accordion > .label-wrap {
+  min-height: 44px !important; height: auto !important; padding: 10px 12px !important;
+  margin: 0 !important; align-items: center !important; font-size: 14px !important;
+  font-weight: 600 !important;
+}
+.dorofill-col-right > .accordion .wrap {
+  padding-top: 8px !important; padding-bottom: 8px !important;
+}
+.dorofill-card {
+  background: var(--color-bg-card) !important; border: 1px solid var(--color-border) !important;
+  border-radius: var(--radius-md) !important; padding: var(--space-4) !important;
+  box-shadow: 0 1px 2px rgba(36, 32, 39, 0.04) !important; gap: var(--space-3) !important;
+  height: auto !important; align-self: flex-start !important;
+}
+.dorofill-card .label-wrap {
+  margin-bottom: 4px !important; font-size: var(--font-label) !important;
+  color: var(--color-text-secondary) !important; font-weight: 500 !important;
+  background: transparent !important; border: none !important; padding: 0 !important;
+}
+.dorofill-card .label-wrap span,
+.dorofill-card [data-testid="block-info"] {
+  color: var(--color-text-secondary) !important;
+  background: transparent !important; border: none !important; box-shadow: none !important;
+  padding: 0 !important; border-radius: 0 !important; font-size: var(--font-label) !important;
+  font-weight: 500 !important; line-height: 1.4 !important;
+}
+.dorofill-choice-group { gap: 4px !important; margin-top: 0 !important; margin-bottom: 0 !important; }
+.dorofill-choice-group [data-testid="block-info"] {
+  color: var(--color-text-secondary) !important; font-size: 13px !important; font-weight: 500 !important;
+  margin-bottom: 2px !important;
+}
+.dorofill-choice-group label {
+  background: var(--color-bg-soft) !important; border: 1px solid var(--color-border) !important;
+  color: var(--color-text-secondary) !important; border-radius: var(--radius-sm) !important;
+  min-height: 28px !important; padding: 2px 10px !important; font-size: 12px !important;
+}
+.dorofill-choice-group label:has(input:checked),
+.dorofill-choice-group label.selected {
+  background: var(--color-bg-brand-soft) !important; border-color: #f0a8c8 !important;
+  color: var(--color-brand-active) !important;
+}
+.dorofill-hint { margin: 0 !important; color: var(--color-text-muted) !important; font-size: 12px !important; }
+.dorofill-hint p { margin: 0 !important; }
+.dorofill-character { opacity: 0.92 !important; margin-top: 2px !important; margin-bottom: 0 !important; }
+.dorofill-character [data-testid="block-info"],
+.dorofill-character .label-wrap span {
+  color: var(--color-text-muted) !important; font-size: 13px !important; font-weight: 500 !important;
+}
+.dorofill-status {
+  margin: 0 !important; min-height: 0 !important;
+}
+.dorofill-status textarea {
+  min-height: 28px !important; max-height: 40px !important;
+  padding: 4px 8px !important; font-size: 12px !important;
+  color: var(--color-text-muted) !important;
+  background: transparent !important; border: 1px solid transparent !important;
+  border-radius: var(--radius-sm) !important; box-shadow: none !important;
+}
+.dorofill-status:has(textarea:placeholder-shown) [data-testid="block-info"],
+.dorofill-status:has(textarea:placeholder-shown) .label-wrap {
+  display: none !important;
+}
+.dorofill-status:has(textarea:placeholder-shown) textarea {
+  min-height: 0 !important; max-height: 0 !important; height: 0 !important;
+  padding: 0 !important; margin: 0 !important; border: none !important;
+  opacity: 0 !important; overflow: hidden !important;
+}
+.dorofill-status:has(textarea:not(:placeholder-shown)) textarea {
+  color: var(--color-text-secondary) !important;
+  background: var(--color-bg-soft) !important; border: 1px solid var(--color-border) !important;
+  min-height: 36px !important; max-height: 56px !important; opacity: 1 !important;
+}
+.dorofill-scene { margin-top: 2px !important; }
+.dorofill-scene [data-testid="block-info"],
+.dorofill-scene .label-wrap span {
+  color: var(--color-text-primary) !important; font-size: 15px !important; font-weight: 650 !important;
+}
+.dorofill-scene textarea,
+.dorofill-scene input {
+  min-height: 48px !important; font-size: 15px !important; line-height: 1.45 !important;
+  border: 1.5px solid #f0a8c8 !important; background: #fff !important;
+  border-radius: var(--radius-sm) !important;
+}
+.dorofill-scene textarea:focus,
+.dorofill-scene input:focus {
+  border-color: var(--color-brand) !important;
+  box-shadow: 0 0 0 3px rgba(236, 72, 153, 0.12) !important;
+}
+.dorofill-guide {
+  margin: 0 !important; gap: 0 !important;
+}
+.dorofill-guide textarea,
+.dorofill-guide input {
+  min-height: 36px !important; font-size: 14px !important; font-weight: 600 !important;
+  color: var(--color-text-primary) !important; background: var(--color-bg-soft) !important;
+  border: 1px solid var(--color-divider) !important; border-radius: var(--radius-sm) !important;
+}
+.dorofill-guide [data-testid="block-info"],
+.dorofill-guide .label-wrap {
+  display: none !important;
+}
+
+/* —— Buttons / export —— */
+.dorofill-btn-row {
+  align-items: stretch !important; gap: var(--space-2) !important; margin: 0 !important;
+  flex-wrap: nowrap !important;
+}
+.dorofill-btn-row > * { flex: 1 1 0 !important; min-width: 0 !important; }
+.dorofill-btn-row button,
+.dorofill-export-primary button,
+.dorofill-export-secondary button {
+  min-height: var(--btn-h) !important; height: var(--btn-h) !important; width: 100% !important;
+  border-radius: var(--radius-sm) !important; font-size: 13px !important;
+}
+.dorofill-export-primary button,
+button.dorofill-export-primary {
+  background: var(--color-bg-brand-soft) !important; border: 1.5px solid var(--color-brand) !important;
+  color: var(--color-brand-active) !important; font-weight: 650 !important;
+}
+.dorofill-export-primary button:hover,
+button.dorofill-export-primary:hover {
+  background: var(--color-bg-brand) !important; border-color: var(--color-brand-hover) !important;
+}
+.dorofill-export-secondary button,
+button.dorofill-export-secondary {
+  background: var(--color-bg-card) !important; border: 1px solid var(--color-border) !important;
+  color: var(--color-text-primary) !important; font-weight: 500 !important;
+}
+.dorofill-export-secondary button:hover,
+button.dorofill-export-secondary:hover {
+  background: var(--color-bg-soft) !important; border-color: #f0a8c8 !important;
+}
+button.dorofill-generate {
+  background: var(--color-brand) !important; border: none !important; color: #fff !important;
+  font-size: 16px !important; font-weight: 700 !important; letter-spacing: 0.02em !important;
+  border-radius: var(--radius-sm) !important; min-height: 48px !important; height: 48px !important;
+  margin-top: 4px !important; box-shadow: 0 2px 8px rgba(236, 72, 153, 0.22) !important;
+}
+button.dorofill-generate:hover { background: var(--color-brand-hover) !important; }
+button.dorofill-btn-inline {
+  width: auto !important; min-width: 96px !important; flex: 0 0 auto !important;
+  background: var(--color-bg-card) !important; border: 1px solid var(--color-border) !important;
+  color: var(--color-text-primary) !important;
+}
+
+/* —— Preview —— */
+.dorofill-preview-wrap {
+  position: relative !important; min-height: 280px !important; max-height: none !important;
+  margin: 0 !important; gap: 0 !important;
+}
+.dorofill-preview-wrap > .block:has(.dorofill-preview-empty) {
+  position: absolute !important; top: 28px !important; left: 0 !important; right: 0 !important;
+  bottom: 0 !important; z-index: 2 !important; height: auto !important; min-height: 240px !important;
+  margin: 0 !important; padding: 0 !important; border: none !important; background: transparent !important;
+  box-shadow: none !important; pointer-events: none !important;
+}
+.dorofill-preview-wrap > .block:has(.dorofill-preview-empty) .html-container,
+.dorofill-preview-wrap > .block:has(.dorofill-preview-empty) .prose {
+  height: 100% !important; min-height: 240px !important; margin: 0 !important; padding: 0 !important;
+  background: transparent !important; border: none !important;
+}
+.dorofill-preview-empty {
+  position: relative !important; display: flex !important; flex-direction: column !important;
+  align-items: center !important; justify-content: flex-start !important;
+  pointer-events: none !important; text-align: center !important;
+  background: var(--color-bg-soft) !important; border: 1px solid #f3d0e0 !important;
+  border-radius: var(--radius-sm) !important; padding: 40px 20px 20px !important;
+  height: 100% !important; min-height: 240px !important; box-sizing: border-box !important;
+  gap: 10px !important;
+}
+.dorofill-preview-empty .icon {
+  font-size: 56px !important; line-height: 1 !important; color: #f0a8c8 !important; margin: 0 0 2px !important;
+}
+.dorofill-preview-empty .title {
+  font-size: 16px !important; font-weight: 700 !important; color: var(--color-text-primary) !important;
+  margin: 0 !important;
+}
+.dorofill-preview-empty .sub {
+  font-size: 13px !important; color: var(--color-text-secondary) !important; line-height: 1.5 !important;
+  max-width: 220px !important; margin: 0 auto !important;
+}
+/* Hide empty when preview shows a real image (non-empty src) or canvas */
+.dorofill-preview-wrap:has(.dorofill-preview img[src]:not([src=""])) > .block:has(.dorofill-preview-empty),
+.dorofill-preview-wrap:has(.dorofill-preview canvas) > .block:has(.dorofill-preview-empty) {
+  display: none !important;
+}
+.dorofill-preview {
+  min-height: 260px !important; max-height: 380px !important;
+  position: relative !important; z-index: 1 !important;
+}
+.dorofill-preview .image-container {
+  border-radius: var(--radius-sm) !important; background: var(--color-bg-soft) !important;
+  border: 1px solid #f3d0e0 !important; min-height: 240px !important;
+  display: flex !important; align-items: center !important; justify-content: center !important;
+}
+.dorofill-preview img {
+  border-radius: var(--radius-sm) !important; object-fit: contain !important;
+  max-width: 100% !important; max-height: 360px !important; width: auto !important; height: auto !important;
+}
+.dorofill-preview .empty, .dorofill-preview .upload-container {
+  background: transparent !important; border: none !important; min-height: 240px !important;
+  opacity: 0 !important; pointer-events: none !important;
+}
+
+/* —— Advanced / Overlay groups —— */
+.dorofill-group-title {
+  margin: 8px 0 6px !important; padding: 0 0 4px !important;
+  font-size: 14px !important; font-weight: 650 !important; color: var(--color-text-primary) !important;
+  border-bottom: 1px solid var(--color-divider) !important; line-height: 1.4 !important;
+}
+.dorofill-group-title:first-child { margin-top: 0 !important; }
+.dorofill-seed-row {
+  align-items: flex-end !important; gap: var(--space-2) !important; margin: 0 !important;
+}
+.dorofill-advanced .block, .dorofill-overlay .block {
+  padding-top: 2px !important; padding-bottom: 2px !important;
+}
+.dorofill-advanced input[type="range"],
+.dorofill-overlay input[type="range"] {
+  margin: 2px 0 !important;
+}
+.dorofill-advanced textarea {
+  min-height: 64px !important; max-height: 96px !important;
+}
+
+/* —— Local album upload —— */
+.dorofill-upload .image-container,
+.dorofill-upload .upload-container,
+.dorofill-upload [data-testid="image"] {
+  min-height: 148px !important; max-height: 170px !important;
+  background: var(--color-bg-soft) !important; border: 1px dashed #f0d0de !important;
+  border-radius: var(--radius-sm) !important;
+  display: flex !important; align-items: center !important; justify-content: center !important;
+}
+.dorofill-upload .empty {
+  display: flex !important; flex-direction: column !important; align-items: center !important;
+  justify-content: center !important; gap: 8px !important; opacity: 1 !important;
+  pointer-events: auto !important; min-height: 148px !important; padding: 16px !important;
+  background: transparent !important; border: none !important; text-align: center !important;
+}
+.dorofill-upload .empty svg { width: 28px !important; height: 28px !important; opacity: 0.5 !important; }
+.dorofill-upload .empty img[alt],
+.dorofill-upload .empty .icon-wrap,
+.dorofill-upload .empty img:not([src*="data:"]):not([src^="blob:"]) {
+  display: none !important;
+}
+.dorofill-upload .empty h4,
+.dorofill-upload .empty .or,
+.dorofill-upload .empty span,
+.dorofill-upload .empty p {
+  font-size: 14px !important; color: var(--color-text-secondary) !important;
+  margin: 0 !important; text-align: center !important; line-height: 1.4 !important;
+}
+.dorofill-upload:has(img[src]:not([src=""])) .empty {
+  display: none !important;
+}
+.dorofill-upload img {
+  object-fit: contain !important; max-height: 150px !important;
+}
+
+/* —— History empty —— */
+.dorofill-history-empty {
+  display: flex !important; flex-direction: column !important; align-items: center !important;
+  justify-content: center !important; gap: 8px !important; text-align: center !important;
+  padding: 20px 12px !important; background: var(--color-bg-soft) !important;
+  border: 1px dashed #f0c4d8 !important; border-radius: var(--radius-sm) !important;
+  min-height: 100px !important; margin-bottom: 8px !important;
+}
+.dorofill-history-empty .icon {
+  font-size: 28px !important; color: #f0a8c8 !important; line-height: 1 !important;
+}
+.dorofill-history-empty .title {
+  font-size: 14px !important; font-weight: 650 !important; color: var(--color-text-primary) !important;
+}
+.dorofill-history-empty .sub {
+  font-size: 12px !important; color: var(--color-text-secondary) !important;
+}
+.dorofill-history:has(.thumbnail-item) .dorofill-history-empty,
+.dorofill-history:has(img[src]:not([src=""])) .dorofill-history-empty {
+  display: none !important;
+}
+
+/* —— Settings —— */
+.dorofill-settings { gap: var(--space-4) !important; max-width: 100% !important; }
+.dorofill-settings-header {
+  display: flex !important; align-items: center !important; justify-content: space-between !important;
+  gap: var(--space-4) !important; margin: 0 !important; flex-wrap: wrap !important;
+}
+.dorofill-settings-title h2 {
+  margin: 0 !important; font-size: 20px !important; font-weight: 700 !important;
+  color: var(--color-text-primary) !important; line-height: 1.3 !important;
+}
+.dorofill-settings-title p {
+  margin: 6px 0 0 !important; font-size: 14px !important; line-height: 1.5 !important;
+  color: var(--color-text-secondary) !important;
+}
+.dorofill-settings-header button {
+  min-height: 40px !important; height: 40px !important; padding: 0 16px !important;
+  border-radius: var(--radius-sm) !important; font-size: 14px !important; font-weight: 600 !important;
+  background: var(--color-brand) !important; border: 1px solid var(--color-brand) !important;
+  color: #fff !important; width: auto !important; flex: 0 0 auto !important;
+}
+.dorofill-settings-header button:hover { background: var(--color-brand-hover) !important; border-color: var(--color-brand-hover) !important; }
+.dorofill-setup-band {
+  background: var(--color-bg-card) !important; border: 1px solid var(--color-border) !important;
+  border-radius: var(--radius-md) !important; padding: var(--space-4) !important;
+  box-shadow: 0 1px 2px rgba(36, 32, 39, 0.04) !important; gap: var(--space-3) !important;
+}
+.dorofill-setup-band-head {
+  display: flex !important; align-items: center !important; justify-content: space-between !important;
+  gap: var(--space-3) !important; margin: 0 0 var(--space-2) !important; flex-wrap: wrap !important;
+}
+.dorofill-setup-band-head h3 {
+  margin: 0 !important; font-size: 16px !important; font-weight: 650 !important;
+  color: var(--color-text-primary) !important;
+}
+.dorofill-badge {
+  display: inline-flex !important; align-items: center !important; gap: 4px !important;
+  padding: 4px 10px !important; border-radius: 999px !important; font-size: 13px !important;
+  font-weight: 600 !important; line-height: 1.4 !important; white-space: nowrap !important;
+}
+.dorofill-badge-brand { background: var(--color-bg-brand) !important; color: var(--color-brand-active) !important; }
+.dorofill-badge-success { background: var(--color-success-bg) !important; color: var(--color-success) !important; }
+.dorofill-badge-danger { background: var(--color-danger-bg) !important; color: var(--color-danger) !important; }
+.dorofill-setup-summary {
+  display: flex !important; flex-direction: column !important; gap: 8px !important;
+  padding: 12px 14px !important; background: var(--color-bg-soft) !important;
+  border: 1px solid var(--color-border) !important; border-radius: var(--radius-sm) !important;
+  color: var(--color-text-primary) !important; opacity: 1 !important;
+}
+.dorofill-setup-summary-wrap,
+.dorofill-setup-summary-wrap .html-container,
+.dorofill-setup-band .html-container,
+.dorofill-detect-status-wrap,
+.dorofill-detect-status-wrap .html-container {
+  color: var(--color-text-primary) !important; opacity: 1 !important;
+  background: transparent !important; border: none !important; padding: 0 !important;
+}
+.dorofill-setup-summary-wrap *, .dorofill-setup-summary * { opacity: 1 !important; }
+.dorofill-setup-lead {
+  margin: 0 !important; color: var(--color-text-primary) !important;
+  font-size: 15px !important; font-weight: 650 !important; line-height: 1.5 !important;
+}
+.dorofill-setup-line, .dorofill-setup-next {
+  margin: 0 !important; display: flex !important; flex-wrap: wrap !important;
+  gap: 6px 12px !important; align-items: baseline !important;
+  color: var(--color-text-primary) !important; font-size: 14px !important; line-height: 1.55 !important;
+}
+.dorofill-setup-summary .k {
+  color: var(--color-text-secondary) !important; font-weight: 600 !important;
+  min-width: 4.5em !important; flex: 0 0 auto !important; font-size: 13px !important;
+}
+.dorofill-setup-summary .v {
+  color: var(--color-text-primary) !important; font-weight: 500 !important; font-size: 14px !important;
+}
+.dorofill-setup-steps {
+  display: flex !important; flex-wrap: wrap !important; gap: var(--space-2) !important;
+  margin: var(--space-2) 0 0 !important; padding: 0 !important; list-style: none !important;
+}
+.dorofill-setup-steps li {
+  display: inline-flex !important; align-items: center !important; gap: 6px !important;
+  background: var(--color-bg-brand-soft) !important; border: 1px solid var(--color-border) !important;
+  color: var(--color-text-secondary) !important; border-radius: 999px !important;
+  font-size: 13px !important; font-weight: 500 !important;
+  padding: 5px 12px !important; margin: 0 !important;
+}
+.dorofill-setup-steps li::before {
+  content: attr(data-step) !important; display: inline-flex !important;
+  align-items: center !important; justify-content: center !important;
+  width: 18px !important; height: 18px !important; border-radius: 999px !important;
+  background: var(--color-brand) !important; color: #fff !important; font-size: 11px !important;
+  font-weight: 700 !important;
+}
+.dorofill-detect-panel {
+  display: flex !important; flex-direction: column !important; gap: var(--space-2) !important;
+  margin: 0 !important; padding: 10px 12px !important;
+  background: var(--color-bg-soft) !important; border: 1px solid var(--color-border) !important;
+  border-radius: var(--radius-sm) !important;
+}
+.dorofill-detect-row, .dorofill-setup-actions, .dorofill-diag-row {
+  align-items: center !important; gap: var(--space-2) !important; margin: 0 !important; flex-wrap: wrap !important;
+}
+.dorofill-detect-row button {
+  min-height: 40px !important; height: 40px !important; padding: 0 18px !important;
+  border-radius: var(--radius-sm) !important; font-size: 14px !important; font-weight: 600 !important;
+  background: var(--color-brand) !important; border: 1px solid var(--color-brand) !important; color: #fff !important;
+  width: auto !important; flex: 0 0 auto !important;
+}
+.dorofill-detect-row button:hover { background: var(--color-brand-hover) !important; }
+.dorofill-detect-status {
+  display: flex !important; align-items: flex-start !important; gap: 10px !important;
+  margin: 0 !important; min-height: 44px !important;
+}
+.dorofill-detect-icon {
+  width: 22px !important; height: 22px !important; line-height: 22px !important;
+  text-align: center !important; font-size: 16px !important; flex: 0 0 auto !important;
+  color: var(--color-brand) !important; margin-top: 1px !important;
+}
+.dorofill-detect-done .dorofill-detect-icon { color: var(--color-success) !important; }
+.dorofill-detect-idle .dorofill-detect-icon { color: var(--color-text-muted) !important; }
+.dorofill-detect-copy {
+  display: flex !important; flex-direction: column !important; gap: 2px !important;
+  color: var(--color-text-primary) !important; font-size: 14px !important; line-height: 1.45 !important;
+}
+.dorofill-detect-copy strong { font-weight: 650 !important; color: var(--color-text-primary) !important; font-size: 14px !important; }
+.dorofill-detect-elapsed {
+  color: var(--color-text-secondary) !important; font-size: 13px !important; font-weight: 500 !important;
+}
+.dorofill-setup-actions button,
+.dorofill-diag-row button {
+  min-height: var(--btn-h) !important; height: var(--btn-h) !important;
+  padding: 0 12px !important; border-radius: var(--radius-sm) !important;
+  font-size: 13px !important; font-weight: 500 !important;
+  background: var(--color-bg-card) !important; border: 1px solid var(--color-border) !important;
+  color: var(--color-text-primary) !important; box-shadow: none !important;
+  flex: 0 1 auto !important; width: auto !important;
+}
+.dorofill-setup-actions button:hover,
+.dorofill-diag-row button:hover {
+  background: var(--color-bg-brand-soft) !important; border-color: #f0a8c8 !important;
+}
+.dorofill-setup-actions button:disabled {
+  opacity: 0.58 !important; background: #f5f0f2 !important; color: #7a727a !important;
+  border-color: #e5dde2 !important;
+}
+.dorofill-action-msg textarea, .dorofill-asset-msg textarea {
+  background: var(--color-bg-soft) !important; border: 1px solid var(--color-border) !important;
+  min-height: 40px !important; max-height: 56px !important;
+  font-size: 13px !important; color: var(--color-text-secondary) !important; border-radius: var(--radius-sm) !important;
+}
+.dorofill-settings .accordion,
+.dorofill-settings .label-wrap span {
+  color: var(--color-text-primary) !important;
+}
+.dorofill-settings > .accordion {
+  background: var(--color-bg-card) !important; border: 1px solid var(--color-border) !important;
+  border-radius: var(--radius-md) !important; overflow: hidden !important;
+}
+.dorofill-settings > .accordion > .label-wrap {
+  padding: 14px 16px !important; background: var(--color-bg-card) !important;
+  font-size: 15px !important;
+}
+.dorofill-settings > .accordion > .label-wrap:hover {
+  background: var(--color-bg-brand-soft) !important;
+}
+.dorofill-mode-section .dorofill-group-title { margin-top: 14px !important; }
+.dorofill-mode-section input, .dorofill-mode-section textarea {
+  min-height: 40px !important; font-size: 14px !important;
+}
+
+/* Assets */
+.dorofill-asset-section > .label-wrap {
+  margin-bottom: 0 !important; padding: 14px 16px !important;
+  background: var(--color-bg-card) !important; border-bottom: 1px solid var(--color-divider) !important;
+  font-size: 15px !important;
+}
+.dorofill-asset-shell {
+  background: var(--color-bg-card) !important; border: none !important;
+  border-radius: 0 0 var(--radius-md) var(--radius-md) !important;
+  padding: var(--space-4) !important; gap: var(--space-3) !important; box-shadow: none !important;
+}
+.dorofill-asset-tip {
+  margin: 0 !important; padding: 12px 14px !important;
+  background: var(--color-bg-brand-soft) !important; border: 1px solid var(--color-border) !important;
+  border-radius: var(--radius-sm) !important; color: var(--color-text-secondary) !important;
+  font-size: 14px !important; line-height: 1.55 !important;
+}
+.dorofill-asset-tip p { margin: 0 !important; }
+.dorofill-asset-tip code {
+  font-family: ui-monospace, Consolas, monospace !important; font-size: 13px !important;
+  background: var(--color-bg-card) !important; padding: 1px 5px !important; border-radius: 4px !important;
+}
+.dorofill-asset-panel {
+  background: var(--color-bg-soft) !important; border: 1px solid var(--color-border) !important;
+  border-radius: var(--radius-md) !important; padding: var(--space-4) !important; gap: var(--space-3) !important;
+}
+.dorofill-asset-toolbar,
+.dorofill-asset-actions,
+.dorofill-asset-head-row {
+  align-items: center !important; gap: var(--space-2) !important; margin: 0 !important;
+}
+.dorofill-asset-section button,
+.dorofill-asset-shell button {
+  min-height: var(--btn-h) !important; height: var(--btn-h) !important;
+  padding: 0 12px !important; border: 1px solid var(--color-border) !important;
+  background: var(--color-bg-card) !important; color: var(--color-text-primary) !important;
+  border-radius: var(--radius-sm) !important; box-shadow: none !important; font-size: 13px !important;
+  font-weight: 500 !important;
+}
+.dorofill-asset-section button:hover {
+  background: var(--color-bg-brand-soft) !important; border-color: #f0a8c8 !important;
+}
+.dorofill-asset-import button.secondary,
+.dorofill-asset-import button.primary {
+  background: var(--color-brand) !important; border-color: var(--color-brand) !important; color: #fff !important;
+}
+.dorofill-asset-md {
+  overflow-x: auto !important; margin: 0 !important;
+  border: 1px solid #f0e4ea !important; border-radius: var(--radius-sm) !important;
+  background: var(--color-bg-card) !important; box-shadow: none !important;
+}
+.dorofill-asset-md table {
+  width: 100% !important; border-collapse: collapse !important; border-spacing: 0 !important;
+  font-size: 14px !important; line-height: 1.45 !important; margin: 0 !important;
+  border: 0 !important; outline: none !important; box-shadow: none !important;
+}
+.dorofill-asset-md th, .dorofill-asset-md td {
+  border: 0 !important; border-bottom: 1px solid #f3ecef !important;
+  border-left: 0 !important; border-right: 0 !important;
+  padding: 14px 14px !important; text-align: left !important; vertical-align: middle !important;
+  color: var(--color-text-primary) !important; outline: none !important;
+  max-width: 240px !important; overflow: hidden !important; text-overflow: ellipsis !important;
+  white-space: nowrap !important; background: transparent !important; box-shadow: none !important;
+  font-size: 14px !important;
+}
+.dorofill-asset-md tr:last-child td { border-bottom: none !important; }
+.dorofill-asset-md th {
+  background: #fdf2f8 !important; color: var(--color-text-secondary) !important;
+  font-weight: 700 !important; font-size: 13px !important;
+  border-bottom: 1px solid #f0e4ea !important;
+}
+.dorofill-asset-md tr:hover td { background: var(--color-bg-soft) !important; }
+.dorofill-asset-md .empty {
+  color: var(--color-text-muted) !important; text-align: left !important;
+  padding: 14px !important; font-size: 14px !important; white-space: normal !important;
+}
+.dorofill-asset-head {
+  display: flex !important; align-items: center !important; gap: var(--space-2) !important;
+  margin: 0 !important; font-size: 15px !important; font-weight: 650 !important;
+  color: var(--color-text-primary) !important; line-height: var(--btn-h) !important;
+  min-height: var(--btn-h) !important;
+}
+.dorofill-asset-resources {
+  display: grid !important; grid-template-columns: 1fr 1fr !important; gap: var(--space-4) !important;
+  align-items: stretch !important;
+}
+.dorofill-asset-resources > .dorofill-asset-panel {
+  display: flex !important; flex-direction: column !important; gap: var(--space-3) !important;
+  padding: var(--space-4) !important; min-height: 100% !important;
+}
+.dorofill-asset-resources .dorofill-asset-head-row {
+  align-items: center !important; justify-content: space-between !important;
+  gap: var(--space-2) !important; margin: 0 !important; min-height: var(--btn-h) !important;
+}
+.dorofill-asset-resources .dorofill-asset-head-row button {
+  min-width: 132px !important; height: var(--btn-h) !important; flex: 0 0 auto !important;
+}
+.dorofill-danger-zone {
+  margin-top: var(--space-2) !important; padding: 12px !important;
+  border: 1px solid #fecaca !important; background: #fff7f7 !important;
+  border-radius: var(--radius-sm) !important; gap: 8px !important;
+}
+.dorofill-danger-title {
+  margin: 0 !important; font-size: 14px !important; font-weight: 650 !important;
+  color: var(--color-danger) !important; line-height: 1.4 !important;
+}
+.dorofill-danger-hint {
+  margin: 0 !important; font-size: 12px !important; color: var(--color-text-secondary) !important;
+  line-height: 1.45 !important;
+}
+.dorofill-danger-zone .label-wrap span,
+.dorofill-danger-zone [data-testid="block-info"] {
+  color: var(--color-text-secondary) !important; font-size: 13px !important;
+}
+.dorofill-danger-zone button.dorofill-btn-danger,
+button.dorofill-btn-danger {
+  color: #fff !important; border-color: var(--color-danger) !important;
+  background: var(--color-danger) !important; width: auto !important; min-width: 96px !important;
+  flex: 0 0 auto !important;
+}
+.dorofill-btn-danger:hover {
+  background: #b91c1c !important; border-color: #b91c1c !important; color: #fff !important;
+}
+.dorofill-asset-section .block, .dorofill-asset-section .form,
+.dorofill-asset-shell .block, .dorofill-asset-shell .form {
+  padding: 0 !important; margin: 0 !important; background: transparent !important;
+  border: none !important; box-shadow: none !important;
+}
+.dorofill-asset-section .label-wrap {
+  margin-bottom: 4px !important; font-size: 13px !important; color: var(--color-text-secondary) !important;
+}
+.dorofill-asset-import {
+  border: 1px dashed #f0a8c8 !important; background: var(--color-bg-brand-soft) !important;
+  border-radius: var(--radius-sm) !important; padding: 14px !important; gap: 12px !important;
+}
+.dorofill-asset-import > .label-wrap { margin-bottom: 8px !important; }
+.dorofill-import-stack { gap: 12px !important; margin: 0 !important; }
+.dorofill-import-actions {
+  align-items: flex-end !important; gap: 12px !important; margin: 0 !important; flex-wrap: wrap !important;
+}
+.dorofill-import-actions > *:last-child { margin-left: auto !important; }
+.dorofill-asset-import .upload-container,
+.dorofill-asset-import [data-testid="file-upload"],
+.dorofill-asset-import .wrap.center.full,
+.dorofill-asset-import .center.bounded,
+.dorofill-asset-import .file-preview {
+  min-height: 56px !important; max-height: none !important;
+  padding: 10px 12px !important; border-radius: var(--radius-sm) !important;
+  border-color: #f0a8c8 !important; background: var(--color-bg-card) !important;
+}
+.dorofill-settings input:focus, .dorofill-settings textarea:focus,
+.dorofill-settings select:focus, .dorofill-asset-shell input:focus {
+  border-color: var(--color-brand) !important; box-shadow: 0 0 0 3px rgba(236, 72, 153, 0.15) !important;
+}
+
+/* —— Responsive —— */
+@media (max-width: 1024px) {
+  .dorofill-col-left { flex-basis: 46% !important; }
+  .dorofill-col-right { flex-basis: 54% !important; }
+  .dorofill-header-status { flex-basis: 100% !important; justify-content: flex-start !important; order: 3 !important; }
+  .dorofill-header-actions { order: 2 !important; margin-left: auto !important; }
+  .dorofill-header-brand { order: 1 !important; }
+  .dorofill-asset-resources { grid-template-columns: 1fr !important; }
+}
+@media (max-width: 800px) {
+  .dorofill-main-row { flex-direction: column !important; flex-wrap: nowrap !important; }
+  .dorofill-col-left, .dorofill-col-right {
+    flex: 1 1 auto !important; width: 100% !important; max-width: 100% !important;
+  }
+  .dorofill-btn-row { flex-wrap: wrap !important; }
+  .dorofill-btn-row > * { flex: 1 1 30% !important; }
+  .gradio-container {
+    padding-left: 16px !important; padding-right: 16px !important;
+  }
+}
+@media (max-width: 700px) {
+  .dorofill-settings-header { flex-direction: column !important; align-items: stretch !important; }
+  .dorofill-settings-header button { width: 100% !important; }
+  .dorofill-header-title { min-width: 0 !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dorofill-settings * { transition: none !important; }
+}
+footer, .svelte-1ipelgc { display: none !important; }
+"""
+
+
+
+def resolve_branding_dir() -> Path:
+    candidates = [
+        REPO_ROOT / "assets" / "branding",
+        PACKAGE_RESOURCE_ROOT / "branding",
+        RESOURCE_ROOT / "branding",
+        Path(sys.executable).resolve().parent / "resources" / "branding",
+    ]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "resources" / "branding")
+    for path in candidates:
+        if (path / "doro-header.png").is_file() or (path / "doro-icon.png").is_file():
+            return path
+    return candidates[0]
 
 MODE_CHOICES = [
     RuntimeMode.AUTO.ui_label(),
@@ -57,15 +927,8 @@ MODE_CHOICES = [
     RuntimeMode.CLOUD.ui_label(),
 ]
 
-KEY_NOTICE_LOCAL = (
-    "**本地版**：API Key 仅保存在当前会话内存，调用云端时留在本机，"
-    "不会写入配置文件、数据库或日志。"
-)
-KEY_NOTICE_PUBLIC = (
-    "**公共页**：Gradio 回调运行在服务端，你填写的 API Key **会经过本服务端**，"
-    "再转发到云提供商。请仅使用可轮换的密钥，并在结束后点击「清除 Key」。"
-    "更稳妥的方案是下载本地版自行运行。"
-)
+KEY_NOTICE_LOCAL = "Hugging Face Key 仅保存在当前会话内存，不写盘。"
+KEY_NOTICE_PUBLIC = "公共页：Key 会经过本服务端再转发；请用可轮换密钥，结束后清除。"
 
 
 def _character_choices(registry: CharacterRegistry) -> list[tuple[str, str]]:
@@ -78,10 +941,25 @@ def _preset_choices(mapping: dict[str, str]) -> list[str]:
     return list(mapping.keys())
 
 
+def pack_generate_ui_outputs(
+    *,
+    image: Image.Image | None,
+    message: str,
+    last_image: Image.Image | None,
+    history_images: list[Any],
+    keep_last_on_empty: bool = False,
+) -> tuple[Image.Image | None, str, Image.Image | None, list[Any]]:
+    """生成事件唯一 UI 回写：预览图、状态文案、last_image state、历史。
+
+    不包含 Final Prompt / 参数控件 / Preview 状态机。
+    """
+    out_image = last_image if (keep_last_on_empty and image is None) else image
+    return out_image, message, out_image, history_images
+
+
 def build_app(
     *,
     characters_root: Path | Sequence[Path] = DEFAULT_CHARACTERS,
-    comfy_url: str = DEFAULT_COMFY_URL,
     mock: bool = False,
     mock_force: bool = False,
     demo_only: bool = False,
@@ -92,12 +970,24 @@ def build_app(
     history_root: Path = DEFAULT_HISTORY_ROOT,
     resource_root: Path = RESOURCE_ROOT,
     hardware_compatibility_path: Path = DEFAULT_HARDWARE_COMPATIBILITY,
+    diffusers_paths: DiffusersPaths | None = None,
 ) -> Any:
     import gradio as gr
 
-    registry = CharacterRegistry()
     roots = [characters_root] if isinstance(characters_root, Path) else list(characters_root)
-    result = registry.load_roots(roots) if len(roots) > 1 else registry.load(roots[0])
+    primary_characters_root = Path(roots[0])
+    if len(roots) > 1:
+        user_characters_root = Path(roots[1])
+    else:
+        user_characters_root = Path(data_root) / "characters" / "installed"
+    user_characters_root.mkdir(parents=True, exist_ok=True)
+    models_loras_dir = Path(data_root) / "models" / "loras"
+    models_checkpoints_dir = Path(data_root) / "models" / "checkpoints"
+    models_loras_dir.mkdir(parents=True, exist_ok=True)
+    models_checkpoints_dir.mkdir(parents=True, exist_ok=True)
+
+    registry = CharacterRegistry()
+    result = registry.load_roots([primary_characters_root, user_characters_root])
     for err in result.errors:
         LOGGER.warning("skip character: %s", err)
     if len(registry) == 0:
@@ -106,15 +996,44 @@ def build_app(
         )
 
     credentials = SessionCredentialStore()
-    client = ComfyUIClient(base_url=comfy_url)
+    settings_path = Path(data_root) / "state" / "runtime_settings.json"
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    raw_settings: dict[str, Any] = {}
+    if settings_path.is_file():
+        try:
+            loaded = json.loads(settings_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                raw_settings = loaded
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            LOGGER.warning(
+                "runtime_settings load skipped: %s", type(exc).__name__
+            )
+    migrated_settings = migrate_runtime_settings(raw_settings)
+    boot_engine = LocalEngine.parse(
+        migrated_settings.get("local_engine", LocalEngine.DIFFUSERS.value)
+    )
+    # Persist cleaned settings immediately so new writes never keep Comfy fields.
+    cleaned_for_save = strip_comfy_fields_for_save(migrated_settings)
+    cleaned_for_save["local_engine"] = boot_engine.value
+    try:
+        settings_path.write_text(
+            json.dumps(cleaned_for_save, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        LOGGER.warning("runtime_settings save skipped: %s", type(exc).__name__)
+
     service = GenerationService(
         registry,
-        client,
-        workflow_root=resource_root,
         credentials=credentials,
         mock=mock,
         mock_force=bool(mock_force or demo_only),
+        local_engine=boot_engine,
+        diffusers_paths=diffusers_paths,
     )
+    # Optional inject; missing paths still boots (local shows not ready).
+    _diffusers_paths = diffusers_paths
+    demo_settings_path = settings_path  # bound for unload rewrite
 
     export_cfg = load_export_config(export_config_path)
     if export_cfg.watermark or WATERMARK_ENABLED:
@@ -135,11 +1054,11 @@ def build_app(
         )
     )
 
-    model_manager: ModelManager | None = None
+    # Catalog / ModelManager 仍加载（逻辑 ID 与索引能力保留），设置页不再遍历展示。
     if catalog_path.is_file():
         try:
             catalog = ModelCatalog.load(catalog_path)
-            model_manager = ModelManager(
+            ModelManager(
                 data_root,
                 catalog,
                 get_hf_token=lambda: credentials.get("huggingface"),
@@ -147,16 +1066,10 @@ def build_app(
         except Exception as exc:  # noqa: BLE001
             LOGGER.warning("model catalog unused: %s", type(exc).__name__)
 
-    package_manager = (
-        DoroPackManager(roots[1], builtin_ids=set(registry.ids()))
-        if len(roots) > 1
-        else None
-    )
     hardware_service = HardwareEnvironmentService(
         install_root=data_root,
         model_root=data_root / "models",
         compatibility_path=hardware_compatibility_path,
-        client=client,
         checker=service.checker,
     )
 
@@ -165,15 +1078,42 @@ def build_app(
     default_character = registry.get(default_id)
     is_public = deployment.strip().lower() == "public"
     key_notice = KEY_NOTICE_PUBLIC if is_public else KEY_NOTICE_LOCAL
+    last_hw_report: HardwareReport | None = None
+    last_route_decision: RouteDecision | None = None
+    hw_detected = False
 
     def status_text(character_id: str, mode_label: str) -> str:
-        """状态栏：路由结果 + 缓存 GPU 提示（避免与 route 重复打 Comfy）。"""
+        """顶栏短胶囊；未检测前不访问 WMI/torch。"""
         mode = RuntimeMode.from_label(mode_label)
         service.set_mode(mode)
         if demo_only:
-            return "● CPU 配置/演示模式（不运行 SDXL）"
-        # 首次页面构建不访问 WMI/torch/ComfyUI，也不加载模型。
-        return "● 尚未检测；请打开“环境与后端”并点击“重新检测”"
+            return format_status_pill(demo_only=True)
+        if not hw_detected:
+            return format_status_pill(detected=False)
+        return format_status_pill(
+            last_route_decision,
+            last_hw_report,
+            detected=True,
+            mock_force=mock_force,
+        )
+
+    def _button_updates(report: HardwareReport | None):
+        by_key = {a.key: a for a in action_buttons_for_report(report)}
+        return tuple(
+            gr.update(interactive=by_key[key].enabled)
+            for key in ("pytorch_cuda", "rocm", "vulkan", "huggingface")
+        )
+
+    def _open_setup_guide(guide_id: str) -> str:
+        path = resolve_setup_guide(guide_id)
+        if path is None:
+            return "未找到安装说明书，请检查安装是否完整"
+        try:
+            webbrowser.open(path.as_uri())
+            return f"已打开说明书：{path.name}"
+        except Exception:  # noqa: BLE001
+            LOGGER.warning("failed to open setup guide: %s", path)
+            return f"无法打开说明书：{path}"
 
     def on_character_change(character_id: str, mode_label: str):
         pack = registry.get(character_id)
@@ -194,34 +1134,57 @@ def build_app(
             float(pack.model.default_weight),
             int(pack.defaults.steps),
             float(pack.defaults.guidance_scale),
+            builtin_asset_status(character_id),
         )
 
-    def on_refresh_status(character_id: str, mode_label: str, comfy: str) -> str:
-        """显式「检测」：完整环境探测 + 路由。"""
-        if comfy.strip():
-            service.set_comfy_url(comfy.strip())
-        client.clear_model_cache()
-        env = service.probe_environment(character_id)
-        if demo_only:
-            return f"● CPU 配置/演示模式（不运行 SDXL） | {env.summary()}"
+    def on_refresh_status(character_id: str, mode_label: str):
+        """显式检测：硬件报告 + 路由，同步顶栏与设置页按钮。"""
+        nonlocal last_hw_report, last_route_decision, hw_detected
+        started = time.perf_counter()
+        report = hardware_service.detect(registry.get(character_id))
+        last_hw_report = report
+        hw_detected = True
         mode = RuntimeMode.from_label(mode_label)
-        decision = service.route(character_id, mode=mode)
-        if mock_force:
-            return f"● 强制 mock | {env.summary()}"
-        if decision.needs_setup:
-            steps = " → ".join(decision.setup_steps[:3]) or "见配置向导"
-            return (
-                f"● 需要配置（{mode.ui_label()}）| {decision.reason} | "
-                f"下一步: {steps} | {env.summary()}"
-            )
-        assert decision.backend is not None
+        service.set_mode(mode)
+        decision: RouteDecision | None = None
+        if not demo_only:
+            decision = service.route(character_id, mode=mode)
+            last_route_decision = decision
+        pill = format_status_pill(
+            decision,
+            report,
+            detected=True,
+            demo_only=demo_only,
+            mock_force=mock_force,
+        )
+        summary = summary_for_report(report, decision, detected=True)
+        elapsed_s = max(0, int(round(time.perf_counter() - started)))
+        detect_status = format_detect_status(phase="done", elapsed_s=elapsed_s)
         return (
-            f"● 将使用 {decision.backend.backend_id}（{decision.reason}）| "
-            f"{env.summary()}"
+            pill,
+            summary,
+            detect_status,
+            "检测完成；请按硬件打开对应安装说明书。",
+            *_button_updates(report),
         )
 
     def on_mode_change(mode_label: str, character_id: str) -> str:
-        return status_text(character_id, mode_label)
+        nonlocal last_route_decision
+        mode = RuntimeMode.from_label(mode_label)
+        service.set_mode(mode)
+        if demo_only:
+            return format_status_pill(demo_only=True)
+        if not hw_detected:
+            return format_status_pill(detected=False)
+        decision = service.route(character_id, mode=mode)
+        last_route_decision = decision
+        return format_status_pill(
+            decision,
+            last_hw_report,
+            detected=True,
+            mock_force=mock_force,
+        )
+
 
     def on_set_key(key: str) -> str:
         credentials.set("huggingface", key)
@@ -233,30 +1196,55 @@ def build_app(
         credentials.clear("huggingface")
         return "", "已清除会话中的 Hugging Face Key"
 
-    def on_catalog_info() -> str:
-        if model_manager is None:
-            return "未加载模型清单"
-        ready = model_manager.list_downloadable()
-        all_assets = model_manager.catalog.assets
-        lines = [
-            f"清单资产 {len(all_assets)} 个；一键下载可用 {len(ready)} 个"
-            "（未填完整 sha256/revision/filename 的不进入一键下载）。"
-        ]
-        for asset in all_assets:
-            flag = "可下载" if asset.is_download_ready() else "仅占位/需手动导入"
-            lines.append(f"- {asset.id} ({asset.kind}): {flag}")
-        return "\n".join(lines)
+    def detect_hardware(character_id: str, mode_label: str):
+        return on_refresh_status(character_id, mode_label)
 
-    def detect_hardware(character_id: str, comfy: str):
-        if comfy.strip():
-            service.set_comfy_url(comfy.strip())
-        client.clear_model_cache()
-        report = hardware_service.detect(registry.get(character_id))
-        return (*format_report(report), hardware_service.json(), gr.update(choices=sorted({c.backend_id for c in report.candidates}), value=report.recommendation.backend_id if report.recommendation else "cpu_tools"), "检测完成；失败的探测器已隔离，不会阻止页面使用。")
+    def export_error_report() -> str:
+        """把诊断细节写入本地文件并打开，用户无需在设置页阅读。"""
+        from datetime import datetime, timezone
 
-    def test_hardware_backend(backend_id: str, character_id: str):
-        message = hardware_service.test_backend(backend_id, registry.get(character_id))
-        return message, hardware_service.json()
+        logs = Path(data_root) / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        path = logs / f"error-report-{stamp}.json"
+        system, gpus, runtimes, assets, recommendation = (
+            format_report(last_hw_report)
+            if last_hw_report is not None
+            else ("未检测", "", "", "", "")
+        )
+        payload = {
+            "exported_at": stamp,
+            "font_note": font_note,
+            "route_reason": (
+                last_route_decision.reason if last_route_decision is not None else None
+            ),
+            "route_backend": (
+                last_route_decision.backend.backend_id
+                if last_route_decision is not None and last_route_decision.backend
+                else None
+            ),
+            "summary_text": {
+                "system": system,
+                "gpus": gpus,
+                "runtimes": runtimes,
+                "assets": assets,
+                "recommendation": recommendation,
+            },
+            "hardware": last_hw_report.as_dict() if last_hw_report is not None else None,
+            "diagnostic_json": hardware_service.json(),
+        }
+        path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        try:
+            if os.name == "nt":
+                os.startfile(str(path))  # type: ignore[attr-defined]
+            else:
+                webbrowser.open(path.as_uri())
+        except Exception:  # noqa: BLE001
+            LOGGER.debug("open error report skipped", exc_info=True)
+        return f"已导出错误报告：{path}"
 
     def open_log_directory() -> str:
         path = Path(data_root) / "logs"
@@ -269,6 +1257,128 @@ def build_app(
         except Exception as exc:  # noqa: BLE001
             return f"无法打开日志目录：{type(exc).__name__}；目录为 {path}"
 
+    def _fingerprint_for_form(
+        character_id: str,
+        user_input: str,
+        emotion: str | None,
+        action: str | None,
+        seed: float,
+        aspect: str,
+        steps: float,
+        cfg: float,
+        lora_weight: float,
+    ) -> tuple[str, int, int]:
+        character = service.registry.get(character_id)
+        size_req = GenerateRequest(
+            character_id=character_id,
+            aspect_ratio=aspect,
+        )
+        width, height = service.resolve_size(size_req, character)
+        fingerprint = build_preview_fingerprint(
+            character_id=character_id,
+            user_input=user_input or "",
+            emotion=emotion or None,
+            action=action or None,
+            lora_weight=float(lora_weight),
+            seed=int(seed),
+            aspect_ratio=aspect,
+            width=width,
+            height=height,
+            steps=int(steps),
+            guidance_scale=float(cfg),
+        )
+        return fingerprint, width, height
+
+    def on_preview_prompt(
+        character_id: str,
+        user_input: str,
+        emotion: str | None,
+        action: str | None,
+        seed: float,
+        aspect: str,
+        steps: float,
+        cfg: float,
+        lora_weight: float,
+    ):
+        """仅拼装最终提示词；不调用 service.generate / backend.generate。"""
+        fingerprint, width, height = _fingerprint_for_form(
+            character_id,
+            user_input,
+            emotion,
+            action,
+            seed,
+            aspect,
+            steps,
+            cfg,
+            lora_weight,
+        )
+        character = service.registry.get(character_id)
+        req = GenerateRequest(
+            character_id=character_id,
+            user_input=user_input or "",
+            emotion=emotion or None,
+            action=action or None,
+            seed=int(seed),
+            aspect_ratio=aspect,
+            steps=int(steps),
+            guidance_scale=float(cfg),
+            lora_weight=float(lora_weight),
+        )
+        built = service.build_prompt(req)
+        snapshot = create_prompt_preview_snapshot(
+            built=built,
+            fingerprint=fingerprint,
+            trigger=character.model.trigger_token,
+            lora_weight=float(lora_weight),
+            seed=int(seed),
+            width=width,
+            height=height,
+            steps=int(steps),
+            guidance_scale=float(cfg),
+        )
+        state = PromptPreviewState.PREVIEWED
+        return (
+            built.positive,
+            built.negative,
+            prompt_preview_status_label(state),
+            format_preview_metadata_line(snapshot),
+            state.value,
+            snapshot,
+            "已预览最终提示词，可微调后点击「开始生成」。",
+        )
+
+    def on_preview_inputs_changed(
+        character_id: str,
+        user_input: str,
+        emotion: str | None,
+        action: str | None,
+        seed: float,
+        aspect: str,
+        steps: float,
+        cfg: float,
+        lora_weight: float,
+        preview_state: str | None,
+        preview_snapshot: PromptPreviewSnapshot | None,
+    ):
+        fingerprint, _, _ = _fingerprint_for_form(
+            character_id,
+            user_input,
+            emotion,
+            action,
+            seed,
+            aspect,
+            steps,
+            cfg,
+            lora_weight,
+        )
+        new_state = mark_preview_stale_if_needed(
+            preview_state, preview_snapshot, fingerprint
+        )
+        return (
+            new_state.value,
+            prompt_preview_status_label(new_state),
+        )
+
     def on_generate(
         character_id: str,
         user_input: str,
@@ -280,12 +1390,60 @@ def build_app(
         cfg: float,
         lora_weight: float,
         mode_label: str,
-        comfy: str,
+        final_positive: str,
+        final_negative: str,
+        preview_state: str | None,
+        preview_snapshot: PromptPreviewSnapshot | None,
+        last_image: Image.Image | None,
     ):
-        if comfy.strip():
-            service.set_comfy_url(comfy.strip())
+        """生成：只更新图片/状态/历史；不回写 Final Prompt 与参数控件。"""
         mode = RuntimeMode.from_label(mode_label)
         service.set_mode(mode)
+
+        def _result(
+            image: Image.Image | None,
+            msg: str,
+            *,
+            keep_last: bool = False,
+        ):
+            return pack_generate_ui_outputs(
+                image=image,
+                message=msg,
+                last_image=last_image,
+                history_images=history.list_recent_images(limit=8),
+                keep_last_on_empty=keep_last,
+            )
+
+        fingerprint, _, _ = _fingerprint_for_form(
+            character_id,
+            user_input,
+            emotion,
+            action,
+            seed,
+            aspect,
+            steps,
+            cfg,
+            lora_weight,
+        )
+        ok, err = can_generate_from_preview(
+            preview_state, preview_snapshot, fingerprint
+        )
+        if not ok:
+            return _result(None, err, keep_last=True)
+
+        try:
+            validate_ui_lora_weight_for_engine(
+                service.local_engine, float(lora_weight)
+            )
+        except ValueError as exc:
+            return _result(None, str(exc), keep_last=True)
+
+        assert preview_snapshot is not None
+        override = build_prompt_override_from_final_text(
+            positive=final_positive or "",
+            negative=final_negative or "",
+            snapshot=preview_snapshot,
+        )
         req = GenerateRequest(
             character_id=character_id,
             user_input=user_input or "",
@@ -297,141 +1455,83 @@ def build_app(
             guidance_scale=float(cfg),
             lora_weight=float(lora_weight),
             mode=mode,
+            prompt_override=override,
         )
         try:
             result = service.generate(req)
         except Exception as exc:  # noqa: BLE001
             LOGGER.exception("generate failed")
-            return (
-                None,
-                f"生成失败: {exc}",
-                status_text(character_id, mode_label),
-                "",
-                None,
-            )
+            return _result(None, f"生成失败: {exc}", keep_last=True)
 
         explanation = result.prompt.explanation
-        prompt_view = (
-            f"positive:\n{result.prompt.positive}\n\n"
-            f"negative:\n{result.prompt.negative}"
-        )
         if result.ok:
             msg = (
                 f"完成（backend={result.backend}, "
                 f"{result.width}x{result.height}, seed={result.seed}）\n"
                 f"{result.route_reason or ''}\n{explanation}"
             )
-            return (
-                result.image,
-                msg,
-                status_text(character_id, mode_label),
-                prompt_view,
-                result.image,
-            )
+            try:
+                history.export_png(
+                    result.image,
+                    character_id=character_id,
+                    seed=int(result.seed),
+                    overlay=TextOverlayRequest(),
+                    repo_root=REPO_ROOT,
+                )
+            except Exception:  # noqa: BLE001
+                LOGGER.debug("history preview save skipped", exc_info=True)
+            return _result(result.image, msg)
 
         setup = ""
         if result.setup_steps:
             setup = "\n配置步骤:\n" + "\n".join(
                 f"{i}. {s}" for i, s in enumerate(result.setup_steps, 1)
             )
-        return (
+        return _result(
             None,
             f"生成失败: {result.error}\n{explanation}{setup}",
-            status_text(character_id, mode_label),
-            prompt_view,
-            None,
+            keep_last=True,
         )
 
     def on_random_seed() -> int:
         return random.randint(0, 2**31 - 1)
 
-    def asset_summary() -> tuple[str, str]:
-        character_lines = []
-        for pack in registry.list_characters():
-            origin = "内置（只读）" if len(roots) > 1 and Path(pack.package_dir or "").parent == roots[0] else "用户安装"
-            character_lines.append(
-                f"{pack.id} | {pack.display_name} | {origin} | {pack.distribution.status}"
+    def builtin_asset_status(character_id: str | None = None) -> str:
+        """当前选中角色的内置资产就绪摘要（不含 catalog 总表）。"""
+        cid = (character_id or "").strip() or default_id
+        try:
+            pack = registry.get(cid)
+        except KeyError:
+            from html import escape
+
+            return (
+                '<div class="dorofill-builtin-assets" style="padding:14px;color:#9b929b">'
+                f"未找到角色：{escape(cid)}</div>"
             )
-        character_lines.extend(f"错误 | {e}" for e in registry.errors)
-        model_lines = []
-        if model_manager is not None:
-            for asset in model_manager.catalog.assets:
-                path = model_manager.resolve_path(asset.id)
-                refs = [p.id for p in registry.list_characters() if p.backends.local_comfyui and asset.id in (p.backends.local_comfyui.checkpoint_id, p.backends.local_comfyui.lora_asset_id)]
-                model_lines.append(
-                    f"{asset.id} | {asset.kind} | {'已安装' if path else '缺失'} | "
-                    f"{path or '-'} | size={asset.size_bytes or '-'} | sha={asset.sha256} | refs={','.join(refs) or '-'}"
-                )
-        return "\n".join(character_lines), "\n".join(model_lines)
+        rows = build_builtin_asset_rows(
+            pack,
+            diffusers_paths=_diffusers_paths,
+            models_loras_dir=models_loras_dir,
+            models_checkpoints_dir=models_checkpoints_dir,
+        )
+        return format_builtin_asset_status_html(rows)
 
-    def refresh_assets():
-        nonlocal choices
-        if len(roots) > 1:
-            registry.load_roots(roots)
-        choices = _character_choices(registry)
-        chars, models = asset_summary()
-        return chars, models, gr.update(choices=choices)
-
-    def install_character(package_path: str | None, confirm: bool):
-        if package_manager is None:
-            return "当前源码模式未配置用户角色目录", *refresh_assets()
+    def _open_dir(path: Path) -> str:
+        path.mkdir(parents=True, exist_ok=True)
         try:
-            if not package_path:
-                raise ValueError("请选择 .doropack 文件")
-            info = package_manager.install(Path(package_path), confirm_reinstall=bool(confirm))
-            message = f"已安装 {info.character_id} {info.version}"
-        except Exception as exc:  # noqa: BLE001
-            message = f"安装失败: {exc}"
-        chars, models, dropdown = refresh_assets()
-        return message, chars, models, dropdown
-
-    def package_action(action: str, character_id: str):
-        if package_manager is None:
-            return "当前源码模式未配置用户角色目录", *refresh_assets()
-        try:
-            if action == "重新校验":
-                info = package_manager.revalidate(character_id.strip())
-                message = f"校验通过: {info.character_id} {info.version}"
+            if os.name == "nt":
+                os.startfile(str(path))  # type: ignore[attr-defined]
             else:
-                package_manager.uninstall(character_id.strip())
-                message = f"已卸载角色 {character_id.strip()}（未删除任何模型）"
+                webbrowser.open(path.as_uri())
+            return f"已打开：{path}"
         except Exception as exc:  # noqa: BLE001
-            message = f"操作失败: {exc}"
-        chars, models, dropdown = refresh_assets()
-        return message, chars, models, dropdown
+            return f"无法打开目录：{exc}；路径：{path}"
 
-    def model_action(action: str, asset_id: str, source_path: str | None, confirm: bool):
-        if model_manager is None:
-            return "模型清单不可用", *refresh_assets()
-        try:
-            asset_id = asset_id.strip()
-            refs = tuple(
-                p.id for p in registry.list_characters()
-                if p.backends.local_comfyui and asset_id in (
-                    p.backends.local_comfyui.checkpoint_id,
-                    p.backends.local_comfyui.lora_asset_id,
-                )
-            )
-            if action == "复制导入":
-                if not source_path:
-                    raise ValueError("请选择模型文件")
-                path = model_manager.import_file(asset_id, Path(source_path))
-                message = f"已复制导入: {path}"
-            elif action == "登记外部文件":
-                if not source_path:
-                    raise ValueError("请选择模型文件")
-                path = model_manager.register_existing(asset_id, Path(source_path))
-                message = f"已登记外部文件: {path}"
-            elif action == "重新校验":
-                model_manager.revalidate(asset_id)
-                message = f"校验通过: {asset_id}"
-            else:
-                model_manager.remove(asset_id, referenced_by=refs, confirm_delete_managed=bool(confirm))
-                message = f"已移除登记: {asset_id}"
-        except Exception as exc:  # noqa: BLE001
-            message = f"模型操作失败: {exc}"
-        chars, models, dropdown = refresh_assets()
-        return message, chars, models, dropdown
+    def open_loras_folder() -> str:
+        return _open_dir(models_loras_dir)
+
+    def open_checkpoints_folder() -> str:
+        return _open_dir(models_checkpoints_dir)
 
     def _overlay_request(
         top_text: str,
@@ -489,6 +1589,22 @@ def build_app(
             # 失败时保留用户输入与上次预览来源，不清空控件。
             return last_image, f"加字预览失败: {exc}"
 
+    def _open_exported_file(path: Path) -> None:
+        """导出后直接交给系统打开/下载（桌面端优先；失败则依赖 File 控件）。"""
+        try:
+            if os.name == "nt":
+                os.startfile(str(path))  # type: ignore[attr-defined]
+            else:
+                import subprocess
+
+                subprocess.Popen(
+                    ["xdg-open", str(path)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        except Exception:  # noqa: BLE001
+            LOGGER.debug("open exported file skipped", exc_info=True)
+
     def on_export(
         kind: str,
         last_image: Image.Image | None,
@@ -504,7 +1620,7 @@ def build_app(
         """CPU 导出：不调用 GenerationService，不占用生成锁。"""
         source = _resolve_source(last_image, sample_image)
         if source is None:
-            return None, None, None, "无可用图片：请先生成或上传样图"
+            return gr.update(value=None, visible=False), "无可用图片：请先生成或上传样图"
         try:
             req = _overlay_request(
                 top_text, bottom_text, style_value, font_size, margin
@@ -518,7 +1634,11 @@ def build_app(
                     overlay=req,
                     repo_root=REPO_ROOT,
                 )
-                return str(path), None, None, f"已导出 PNG（无水印）: {path}"
+                _open_exported_file(path)
+                return (
+                    gr.update(value=str(path), visible=True),
+                    f"已导出 PNG（无水印）并打开：{path}",
+                )
             if kind == "gif":
                 path = history.export_gif(
                     source,
@@ -527,17 +1647,15 @@ def build_app(
                     overlay=req,
                     repo_root=REPO_ROOT,
                 )
+                _open_exported_file(path)
                 return (
-                    None,
-                    str(path),
-                    None,
+                    gr.update(value=str(path), visible=True),
                     (
                         f"已导出循环 GIF（frames={export_cfg.gif_frame_count}, "
                         f"duration={export_cfg.gif_frame_duration_ms}ms, "
-                        f"loop={export_cfg.gif_loop}）: {path}"
+                        f"loop={export_cfg.gif_loop}）并打开：{path}"
                     ),
                 )
-            # zip: 先写 png+gif 再打包本会话产物
             artifacts = history.export_bundle(
                 source,
                 character_id=character_id,
@@ -548,18 +1666,23 @@ def build_app(
                 include_gif=True,
                 include_zip=True,
             )
+            path = artifacts.zip_path or artifacts.png_path or artifacts.gif_path
+            if path is None:
+                return gr.update(value=None, visible=False), "导出失败：未生成文件"
+            _open_exported_file(path)
             return (
-                str(artifacts.png_path) if artifacts.png_path else None,
-                str(artifacts.gif_path) if artifacts.gif_path else None,
-                str(artifacts.zip_path) if artifacts.zip_path else None,
-                (
-                    f"已导出 ZIP（仅本机会话 {history.session_id}）: "
-                    f"{artifacts.zip_path}"
-                ),
+                gr.update(value=str(path), visible=True),
+                f"已导出 ZIP（会话 {history.session_id}）并打开：{path}",
             )
         except Exception as exc:  # noqa: BLE001
             LOGGER.exception("export failed")
-            return None, None, None, f"导出失败: {exc}"
+            return gr.update(value=None, visible=False), f"导出失败: {exc}"
+
+    brand_dir = resolve_branding_dir()
+    header_icon = brand_dir / "doro-header.png"
+    if not header_icon.is_file():
+        header_icon = brand_dir / "doro-icon.png"
+    favicon = brand_dir / "doro-icon.png"
 
     theme = gr.themes.Soft(
         primary_hue="pink",
@@ -567,266 +1690,518 @@ def build_app(
         neutral_hue="stone",
     )
 
-    with gr.Blocks(title="DoroFill", theme=theme) as demo:
-        gr.Markdown(
-            f"# Doro 表情生成器\n"
-            f"<small>{DISCLAIMER}</small>\n\n"
-            f"{key_notice}\n\n"
-            f"输出始终无水印。{font_note}"
-        )
-        if demo_only:
-            gr.Markdown(DEMO_ONLY_NOTICE)
+    def show_settings():
+        return gr.update(visible=False), gr.update(visible=True)
+
+    def show_main():
+        return gr.update(visible=True), gr.update(visible=False)
+
+    initial_actions = {a.key: a for a in action_buttons_for_report(None)}
+
+    with gr.Blocks(
+        title="DoroFill",
+        fill_height=False,
+        analytics_enabled=False,
+    ) as demo:
         last_image_state = gr.State(None)
+        prompt_preview_state = gr.State(PromptPreviewState.NONE.value)
+        prompt_preview_snapshot = gr.State(None)
 
-        with gr.Accordion("运行时设置", open=True):
-            mode = gr.Radio(
-                label="生成方式",
-                choices=MODE_CHOICES,
-                value=RuntimeMode.AUTO.ui_label(),
-            )
-            with gr.Row():
-                comfy_box = gr.Textbox(
-                    label="ComfyUI 地址",
-                    value=comfy_url,
-                    scale=3,
-                )
-                detect_btn = gr.Button("检测运行环境", scale=1)
-            with gr.Row():
-                api_key = gr.Textbox(
-                    label="Hugging Face API Key",
-                    type="password",
-                    placeholder="hf_…（仅会话内存，不写盘）",
-                    scale=3,
-                )
-                save_key_btn = gr.Button("保存 Key", scale=1)
-                clear_key_btn = gr.Button("清除 Key", scale=1)
-            key_status = gr.Textbox(
-                label="Key 状态",
-                value="未配置",
-                interactive=False,
-            )
-            catalog_btn = gr.Button("查看可信模型清单", size="sm")
-            catalog_info = gr.Textbox(
-                label="模型清单",
-                interactive=False,
-                lines=4,
-            )
+        with gr.Column(visible=True, elem_classes=["dorofill-app"]) as main_page:
+            with gr.Row(elem_id="dorofill-header", elem_classes=["dorofill-header"]):
+                with gr.Row(elem_classes=["dorofill-header-brand"]):
+                    with gr.Column(
+                        scale=0, min_width=40, elem_classes=["dorofill-header-logo"]
+                    ):
+                        if header_icon.is_file():
+                            gr.Image(
+                                value=str(header_icon),
+                                show_label=False,
+                                buttons=[],
+                                container=False,
+                                height=40,
+                                width=40,
+                                interactive=False,
+                            )
+                    with gr.Column(
+                        scale=0, min_width=168, elem_classes=["dorofill-header-title"]
+                    ):
+                        gr.Markdown(
+                            "# Doro 表情生成器", elem_classes=["dorofill-title"]
+                        )
+                with gr.Column(
+                    scale=1, min_width=160, elem_classes=["dorofill-header-status"]
+                ):
+                    status = gr.HTML(
+                        value=status_text(default_id, RuntimeMode.AUTO.ui_label()),
+                        elem_classes=["dorofill-status-pill"],
+                        container=False,
+                    )
+                with gr.Column(
+                    scale=0, min_width=72, elem_classes=["dorofill-header-actions"]
+                ):
+                    open_settings_btn = gr.Button(
+                        "设置",
+                        variant="secondary",
+                        size="sm",
+                        elem_classes=["dorofill-btn-secondary"],
+                    )
 
-        status = gr.Textbox(
-            label="运行状态",
-            value=status_text(default_id, RuntimeMode.AUTO.ui_label()),
-            interactive=False,
-            max_lines=5,
+            if demo_only:
+                gr.Markdown(DEMO_ONLY_NOTICE)
+
+            with gr.Row(elem_classes=["dorofill-main-row"], equal_height=False):
+                with gr.Column(
+                    scale=46, elem_classes=["dorofill-card", "dorofill-col-left"]
+                ):
+                    input_label = gr.Textbox(
+                        label="场景引导",
+                        value=f"{default_character.display_name} 正在",
+                        interactive=False,
+                        lines=1,
+                        max_lines=1,
+                        elem_classes=["dorofill-guide"],
+                    )
+                    user_input = gr.Textbox(
+                        label="场景描述",
+                        placeholder="例如：办公室里偷偷摸鱼",
+                        lines=2,
+                        max_lines=3,
+                        elem_classes=["dorofill-scene"],
+                    )
+                    emotion = gr.Radio(
+                        label="情绪（可选）",
+                        choices=_preset_choices(default_character.presets.emotions),
+                        value=(
+                            next(iter(default_character.presets.emotions), None)
+                        ),
+                        elem_classes=["dorofill-choice-group"],
+                    )
+                    action = gr.Radio(
+                        label="动作（可选）",
+                        choices=_preset_choices(default_character.presets.actions),
+                        value=(
+                            next(iter(default_character.presets.actions), None)
+                        ),
+                        elem_classes=["dorofill-choice-group"],
+                    )
+                    character = gr.Dropdown(
+                        label="当前角色",
+                        choices=choices,
+                        value=default_id,
+                        type="value",
+                        elem_classes=["dorofill-character"],
+                    )
+                    character_hint = gr.Markdown(
+                        default_character.description or "",
+                        elem_classes=["dorofill-hint"],
+                    )
+                    with gr.Row(elem_classes=["dorofill-btn-row"]):
+                        preview_prompt_btn = gr.Button(
+                            "预览提示词",
+                            variant="secondary",
+                            interactive=not demo_only,
+                            elem_classes=["dorofill-btn-inline"],
+                        )
+                        generate_btn_idle_label = (
+                            "开始生成（演示模式已禁用）"
+                            if demo_only
+                            else "开始生成"
+                        )
+                        generate_btn_busy_label = "生成中…"
+                        generate_btn = gr.Button(
+                            generate_btn_idle_label,
+                            variant="primary",
+                            interactive=not demo_only,
+                            elem_classes=["dorofill-generate"],
+                        )
+                    prompt_status = gr.Textbox(
+                        label="Prompt 状态",
+                        value=prompt_preview_status_label(PromptPreviewState.NONE),
+                        interactive=False,
+                        lines=1,
+                        max_lines=1,
+                    )
+                    final_positive = gr.Textbox(
+                        label="Final Positive Prompt",
+                        lines=3,
+                        max_lines=8,
+                        interactive=True,
+                        placeholder="点击「预览提示词」后显示，可微调",
+                    )
+                    final_negative = gr.Textbox(
+                        label="Final Negative Prompt",
+                        lines=2,
+                        max_lines=6,
+                        interactive=True,
+                        placeholder="点击「预览提示词」后显示，可微调",
+                    )
+                    preview_meta = gr.Textbox(
+                        label="预览元数据",
+                        value="",
+                        interactive=False,
+                        lines=1,
+                        max_lines=1,
+                    )
+                    with gr.Accordion(
+                        "高级设置", open=False, elem_classes=["dorofill-advanced"]
+                    ):
+                        gr.HTML('<div class="dorofill-group-title">画面参数</div>')
+                        with gr.Row(elem_classes=["dorofill-seed-row"]):
+                            seed = gr.Number(
+                                label="Seed", value=42, precision=0, scale=3
+                            )
+                            random_seed_btn = gr.Button(
+                                "换一个",
+                                size="sm",
+                                scale=0,
+                                elem_classes=["dorofill-btn-inline"],
+                            )
+                        aspect = gr.Dropdown(
+                            label="图片比例",
+                            choices=list(ASPECT_RATIOS.keys()),
+                            value="1:1",
+                        )
+                        gr.HTML('<div class="dorofill-group-title">采样参数</div>')
+                        steps = gr.Slider(
+                            label="Steps",
+                            minimum=1,
+                            maximum=60,
+                            step=1,
+                            value=default_character.defaults.steps,
+                        )
+                        cfg = gr.Slider(
+                            label="CFG",
+                            minimum=1.0,
+                            maximum=15.0,
+                            step=0.5,
+                            value=default_character.defaults.guidance_scale,
+                        )
+                        gr.HTML('<div class="dorofill-group-title">模型参数</div>')
+                        lora_weight = gr.Slider(
+                            label="LoRA 强度",
+                            minimum=0.0,
+                            maximum=1.5,
+                            step=0.05,
+                            value=default_character.model.default_weight,
+                        )
+
+                with gr.Column(
+                    scale=54, elem_classes=["dorofill-card", "dorofill-col-right"]
+                ):
+                    with gr.Column(elem_classes=["dorofill-preview-wrap"]):
+                        gr.HTML(
+                            '<div class="dorofill-preview-empty" aria-hidden="true">'
+                            '<div class="icon">◇</div>'
+                            '<div class="title">暂无生成结果</div>'
+                            '<div class="sub">预览提示词并确认后，点击开始生成</div>'
+                            "</div>"
+                        )
+                        # format=png：浏览器下载与应用「保存图片」统一为 PNG
+                        #（Gradio 默认 webp，会导致下载扩展名与保存不一致）
+                        preview = gr.Image(
+                            label="预览",
+                            type="pil",
+                            format="png",
+                            height=300,
+                            elem_classes=["dorofill-preview"],
+                            buttons=["download", "fullscreen"],
+                            placeholder=(
+                                "# 暂无生成结果\n"
+                                "预览提示词并确认后，点击开始生成"
+                            ),
+                        )
+                    message = gr.Textbox(
+                        label="状态",
+                        lines=1,
+                        max_lines=2,
+                        interactive=False,
+                        placeholder=" ",
+                        elem_classes=["dorofill-status"],
+                    )
+                    with gr.Row():
+                        top_text = gr.Textbox(
+                            label="顶部文字",
+                            placeholder="可选，例如：周一综合征",
+                            lines=1,
+                            max_lines=1,
+                            scale=1,
+                        )
+                        bottom_text = gr.Textbox(
+                            label="底部文字",
+                            placeholder="可选，例如：(╯°□°)╯",
+                            lines=1,
+                            max_lines=1,
+                            scale=1,
+                        )
+                    with gr.Row(elem_classes=["dorofill-btn-row"]):
+                        png_btn = gr.Button(
+                            "保存图片",
+                            size="sm",
+                            elem_classes=["dorofill-export-primary"],
+                        )
+                    with gr.Accordion(
+                        "加字与导出", open=False, elem_classes=["dorofill-overlay"]
+                    ):
+                        gr.HTML('<div class="dorofill-group-title">文字样式</div>')
+                        text_style = gr.Radio(
+                            label="描边样式",
+                            choices=style_choices,
+                            value=default_style,
+                        )
+                        gr.HTML('<div class="dorofill-group-title">字体参数</div>')
+                        with gr.Row():
+                            font_size = gr.Slider(
+                                label="字号",
+                                minimum=12,
+                                maximum=128,
+                                step=1,
+                                value=export_cfg.default_font_size,
+                            )
+                            text_margin = gr.Slider(
+                                label="边距",
+                                minimum=0,
+                                maximum=120,
+                                step=1,
+                                value=export_cfg.default_margin,
+                            )
+                        gr.HTML('<div class="dorofill-group-title">预览加字</div>')
+                        overlay_btn = gr.Button(
+                            "预览加字",
+                            size="sm",
+                            elem_classes=["dorofill-btn-inline"],
+                        )
+                        overlay_preview = gr.Image(
+                            label="加字预览",
+                            type="pil",
+                            height=160,
+                            buttons=[],
+                        )
+                        with gr.Row(elem_classes=["dorofill-btn-row"]):
+                            gif_btn = gr.Button(
+                                "导出 GIF",
+                                size="sm",
+                                elem_classes=["dorofill-export-secondary"],
+                            )
+                            zip_btn = gr.Button(
+                                "打包 ZIP",
+                                size="sm",
+                                elem_classes=["dorofill-export-secondary"],
+                            )
+                        export_msg = gr.Textbox(
+                            label="导出说明 / 错误",
+                            lines=1,
+                            max_lines=2,
+                            interactive=False,
+                        )
+                        export_file = gr.File(
+                            label="导出文件（可再次下载）",
+                            visible=False,
+                            interactive=False,
+                        )
+                    with gr.Accordion(
+                        "本地相册", open=False, elem_classes=["dorofill-album"]
+                    ):
+                        sample_image = gr.Image(
+                            label="本地样图（可选）",
+                            type="pil",
+                            height=150,
+                            sources=["upload"],
+                            elem_classes=["dorofill-upload"],
+                            placeholder="# 将图片拖放到此处\n或点击上传",
+                        )
+                    with gr.Accordion(
+                        "历史记录", open=False, elem_classes=["dorofill-history"]
+                    ):
+                        gr.HTML(
+                            '<div class="dorofill-history-empty" aria-hidden="true">'
+                            '<div class="icon">◫</div>'
+                            '<div class="title">暂无历史记录</div>'
+                            '<div class="sub">生成成功后，本会话缩略图会出现在这里</div>'
+                            "</div>"
+                        )
+                        history_gallery = gr.Gallery(
+                            label="本会话历史",
+                            value=history.list_recent_images(limit=8),
+                            columns=4,
+                            rows=1,
+                            height=120,
+                            object_fit="contain",
+                            preview=False,
+                            show_label=False,
+                        )
+
+        with gr.Column(
+            visible=False, elem_classes=["dorofill-app", "dorofill-settings"]
+        ) as settings_page:
+            with gr.Row(elem_classes=["dorofill-settings-header"]):
+                with gr.Column(scale=1, elem_classes=["dorofill-settings-title"]):
+                    gr.HTML(
+                        "<div class=\"dorofill-settings-title\">"
+                        "<h2>设置</h2>"
+                        "<p>管理运行环境与内置模型资产就绪状态</p>"
+                        "</div>"
+                    )
+                back_main_btn = gr.Button("返回生成", variant="primary", size="sm")
+
+            with gr.Column(elem_classes=["dorofill-setup-band"]):
+                gr.HTML(
+                    '<div class="dorofill-setup-band-head">'
+                    "<h3>运行环境</h3>"
+                    '<span class="dorofill-badge dorofill-badge-brand">打开设置后自动检测</span>'
+                    "</div>"
+                )
+                setup_summary = gr.HTML(
+                    value=summary_for_report(None, detected=False),
+                    elem_classes=["dorofill-setup-summary-wrap"],
+                )
+                gr.HTML(
+                    '<ul class="dorofill-setup-steps">'
+                    '<li data-step="1">安装 PyTorch（CUDA / ROCm）</li>'
+                    '<li data-step="2">确认 Diffusers 基座与角色 LoRA</li>'
+                    '<li data-step="3">重新检测后生成</li>'
+                    "</ul>"
+                )
+                with gr.Column(elem_classes=["dorofill-detect-panel"]):
+                    with gr.Row(elem_classes=["dorofill-detect-row"]):
+                        environment_detect_btn = gr.Button(
+                            "重新检测", variant="primary", scale=0
+                        )
+                    detect_status = gr.HTML(
+                        value=format_detect_status(phase="idle"),
+                        elem_classes=["dorofill-detect-status-wrap"],
+                    )
+                with gr.Row(elem_classes=["dorofill-setup-actions"]):
+                    setup_cuda_btn = gr.Button(
+                        initial_actions["pytorch_cuda"].label,
+                        interactive=initial_actions["pytorch_cuda"].enabled,
+                        size="sm",
+                    )
+                    setup_rocm_btn = gr.Button(
+                        initial_actions["rocm"].label,
+                        interactive=initial_actions["rocm"].enabled,
+                        size="sm",
+                    )
+                    setup_vulkan_btn = gr.Button(
+                        initial_actions["vulkan"].label,
+                        interactive=initial_actions["vulkan"].enabled,
+                        size="sm",
+                    )
+                    setup_hf_btn = gr.Button(
+                        initial_actions["huggingface"].label,
+                        interactive=initial_actions["huggingface"].enabled,
+                        size="sm",
+                    )
+                setup_action_msg = gr.Textbox(
+                    label="操作提示",
+                    value="",
+                    interactive=False,
+                    lines=1,
+                    max_lines=1,
+                    show_label=False,
+                    elem_classes=["dorofill-action-msg"],
+                )
+                with gr.Row(elem_classes=["dorofill-diag-row"]):
+                    export_report_btn = gr.Button("导出错误报告", size="sm")
+                    open_logs_btn = gr.Button("打开日志目录", size="sm")
+
+            with gr.Accordion(
+                "生成方式与 Key（可选）",
+                open=False,
+                elem_classes=["dorofill-mode-section"],
+            ):
+                gr.HTML('<div class="dorofill-group-title">生成后端</div>')
+                mode = gr.Radio(
+                    label="生成方式",
+                    choices=MODE_CHOICES,
+                    value=RuntimeMode.AUTO.ui_label(),
+                    show_label=False,
+                )
+                gr.HTML(
+                    '<p style="margin:0 0 8px;color:#6f6670;font-size:13px">'
+                    "本地生成使用进程内 Diffusers；自动模式为 Diffusers → 云端。"
+                    "</p>"
+                )
+                gr.HTML('<div class="dorofill-group-title">云端 Key（可选）</div>')
+                gr.Markdown(key_notice)
+                with gr.Row(elem_classes=["dorofill-btn-row"]):
+                    api_key = gr.Textbox(
+                        label="Hugging Face API Key",
+                        type="password",
+                        placeholder="hf_…",
+                        scale=3,
+                    )
+                    save_key_btn = gr.Button("保存 Key", scale=1, size="sm")
+                    clear_key_btn = gr.Button("清除 Key", scale=1, size="sm")
+                key_status = gr.Textbox(
+                    label="Key 状态",
+                    value="未配置",
+                    interactive=False,
+                    lines=1,
+                    max_lines=1,
+                )
+
+            initial_builtin_assets = builtin_asset_status(default_id)
+
+            with gr.Accordion(
+                "内置角色与模型资产",
+                open=True,
+                elem_classes=["dorofill-asset-section"],
+            ):
+                with gr.Column(elem_classes=["dorofill-asset-shell"]):
+                    gr.Markdown(
+                        "角色与模型由应用内置。此处仅显示当前角色关联资产的就绪状态。",
+                        elem_classes=["dorofill-asset-tip"],
+                    )
+                    builtin_assets = gr.HTML(value=initial_builtin_assets)
+                    with gr.Row(elem_classes=["dorofill-asset-actions"]):
+                        open_loras_btn = gr.Button(
+                            "打开 loras 文件夹", size="sm", scale=0
+                        )
+                        open_checkpoints_btn = gr.Button(
+                            "打开 checkpoints 文件夹", size="sm", scale=0
+                        )
+                    asset_message = gr.Textbox(
+                        label="操作结果",
+                        interactive=False,
+                        lines=1,
+                        max_lines=1,
+                        show_label=False,
+                        placeholder="操作结果",
+                        elem_classes=["dorofill-asset-msg"],
+                    )
+
+        detect_outputs = [
+            status,
+            setup_summary,
+            detect_status,
+            setup_action_msg,
+            setup_cuda_btn,
+            setup_rocm_btn,
+            setup_vulkan_btn,
+            setup_hf_btn,
+        ]
+        open_settings_btn.click(
+            fn=show_settings, inputs=None, outputs=[main_page, settings_page]
+        ).then(
+            fn=builtin_asset_status,
+            inputs=[character],
+            outputs=[builtin_assets],
+        ).then(
+            fn=lambda: format_detect_status(phase="running", elapsed_s=0),
+            inputs=None,
+            outputs=[detect_status],
+            show_progress="hidden",
+        ).then(
+            fn=detect_hardware,
+            inputs=[character, mode],
+            outputs=detect_outputs,
+            show_progress="minimal",
+            show_progress_on=detect_status,
         )
-
-        with gr.Accordion("环境与后端", open=True):
-            gr.Markdown("首次启动只做轻量页面初始化。检测到显卡不等于本地推理可用；未知组合保持未验证，报告不会自动上传。")
-            environment_detect_btn = gr.Button("重新检测", variant="secondary")
-            environment_system = gr.Textbox(label="系统信息", interactive=False, lines=3)
-            environment_gpus = gr.Textbox(label="GPU 列表", interactive=False, lines=5)
-            environment_runtimes = gr.Textbox(label="运行时", interactive=False, lines=7)
-            environment_assets = gr.Textbox(label="模型与工作流", interactive=False, lines=4)
-            environment_recommendation = gr.Textbox(label="推荐、理由与风险", interactive=False, lines=12)
-            with gr.Row():
-                backend_choice = gr.Dropdown(label="手动选择后端", choices=["external_comfyui", "local_cuda", "local_xpu", "local_rocm", "local_sdcpp_vulkan", "cpu_tools", "byok_huggingface"], value="cpu_tools")
-                backend_test_btn = gr.Button("测试所选后端")
-                open_logs_btn = gr.Button("打开日志目录")
-            environment_action = gr.Textbox(label="检测 / 测试结果", interactive=False, lines=2)
-            diagnostic_report = gr.Textbox(label="脱敏诊断 JSON（可复制；不自动上传）", interactive=False, lines=14, buttons=["copy"])
-
-        initial_characters, initial_models = asset_summary()
-        with gr.Accordion("资产管理", open=False):
-            gr.Markdown(
-                "角色包仅从本地 `.doropack` 安装，不连接远程角色仓库；"
-                "基础模型不会自动下载。SHA-256 只证明文件完整性，不代表发布者身份。"
-            )
-            asset_refresh_btn = gr.Button("刷新资产列表")
-            character_assets = gr.Textbox(
-                label="角色（ID | 名称 | 来源 | 状态）",
-                value=initial_characters,
-                lines=6,
-                interactive=False,
-            )
-            with gr.Row():
-                package_file = gr.File(label="本地 .doropack", file_types=[".doropack"], type="filepath")
-                package_confirm = gr.Radio(
-                    label="确认同版本重装", choices=[("否", False), ("是", True)], value=False
-                )
-                package_install_btn = gr.Button("安装 / 升级角色")
-            with gr.Row():
-                package_id = gr.Textbox(label="用户角色 ID")
-                package_action_choice = gr.Radio(
-                    label="角色操作", choices=["重新校验", "卸载"], value="重新校验"
-                )
-                package_action_btn = gr.Button("执行角色操作")
-            model_assets = gr.Textbox(
-                label="模型（ID | 类型 | 状态 | 路径 | 大小 | SHA | 引用角色）",
-                value=initial_models,
-                lines=7,
-                interactive=False,
-            )
-            with gr.Row():
-                model_asset_id = gr.Textbox(label="资产 ID")
-                model_file = gr.File(label="本地模型文件", type="filepath")
-                model_action_choice = gr.Dropdown(
-                    label="模型操作",
-                    choices=["复制导入", "登记外部文件", "重新校验", "移除"],
-                    value="重新校验",
-                )
-                model_confirm = gr.Radio(
-                    label="确认删除软件管理的副本",
-                    choices=[("否", False), ("是", True)],
-                    value=False,
-                )
-                model_action_btn = gr.Button("执行模型操作")
-            asset_message = gr.Textbox(label="资产操作结果", interactive=False)
-            gr.Markdown(
-                "缺少基础模型时：从上游权威页面确认许可证与固定 revision，"
-                "下载后在此选择“复制导入”或“登记外部文件”；不会自动下载。"
-            )
-
-        with gr.Row():
-            with gr.Column(scale=1):
-                character = gr.Dropdown(
-                    label="角色",
-                    choices=choices,
-                    value=default_id,
-                    type="value",
-                )
-                character_hint = gr.Markdown(
-                    default_character.description or ""
-                )
-                input_label = gr.Textbox(
-                    label="填空引导",
-                    value=f"{default_character.display_name} 正在",
-                    interactive=False,
-                )
-                user_input = gr.Textbox(
-                    label="正在____",
-                    placeholder="例如：加班赶方案 / holding a coffee cup",
-                    lines=2,
-                )
-                emotion = gr.Radio(
-                    label="选择情绪",
-                    choices=_preset_choices(default_character.presets.emotions),
-                    value=(
-                        next(iter(default_character.presets.emotions), None)
-                    ),
-                )
-                action = gr.Radio(
-                    label="选择动作",
-                    choices=_preset_choices(default_character.presets.actions),
-                    value=(
-                        next(iter(default_character.presets.actions), None)
-                    ),
-                )
-                generate_btn = gr.Button(
-                    "生成表情（演示模式已禁用）" if demo_only else "生成表情",
-                    variant="primary",
-                    interactive=not demo_only,
-                )
-
-                with gr.Accordion("高级设置", open=False):
-                    seed = gr.Number(label="Seed", value=42, precision=0)
-                    random_seed_btn = gr.Button("随机 Seed", size="sm")
-                    aspect = gr.Dropdown(
-                        label="比例",
-                        choices=list(ASPECT_RATIOS.keys()),
-                        value="1:1",
-                    )
-                    steps = gr.Slider(
-                        label="Steps",
-                        minimum=1,
-                        maximum=60,
-                        step=1,
-                        value=default_character.defaults.steps,
-                    )
-                    cfg = gr.Slider(
-                        label="Guidance Scale",
-                        minimum=1.0,
-                        maximum=15.0,
-                        step=0.5,
-                        value=default_character.defaults.guidance_scale,
-                    )
-                    lora_weight = gr.Slider(
-                        label="LoRA 强度",
-                        minimum=0.0,
-                        maximum=1.5,
-                        step=0.05,
-                        value=default_character.model.default_weight,
-                    )
-
-            with gr.Column(scale=1):
-                preview = gr.Image(
-                    label="生成结果预览",
-                    type="pil",
-                    height=480,
-                )
-                message = gr.Textbox(
-                    label="说明 / 错误",
-                    lines=4,
-                    interactive=False,
-                )
-                prompt_box = gr.Textbox(
-                    label="内部 Prompt",
-                    lines=8,
-                    interactive=False,
-                )
-
-        with gr.Accordion("加字与导出（CPU，无水印）", open=True):
-            gr.Markdown(
-                "生成排队 concurrency=1；加字/压缩为独立 CPU 路径，"
-                "可在无 GPU / mock / 本地样图上验证。"
-                f"本机历史会话: `{history.session_id}`"
-            )
-            sample_image = gr.Image(
-                label="本地样图（可选，无生成结果时用其验证加字/导出）",
-                type="pil",
-                height=200,
-            )
-            with gr.Row():
-                top_text = gr.Textbox(label="顶部文字", lines=2)
-                bottom_text = gr.Textbox(label="底部文字", lines=2)
-            text_style = gr.Radio(
-                label="描边样式",
-                choices=style_choices,
-                value=default_style,
-            )
-            with gr.Row():
-                font_size = gr.Slider(
-                    label="字号",
-                    minimum=12,
-                    maximum=128,
-                    step=1,
-                    value=export_cfg.default_font_size,
-                )
-                text_margin = gr.Slider(
-                    label="边距",
-                    minimum=0,
-                    maximum=120,
-                    step=1,
-                    value=export_cfg.default_margin,
-                )
-            overlay_btn = gr.Button("预览加字")
-            overlay_preview = gr.Image(
-                label="加字预览",
-                type="pil",
-                height=360,
-            )
-            export_msg = gr.Textbox(
-                label="导出说明 / 错误",
-                lines=2,
-                interactive=False,
-            )
-            with gr.Row():
-                png_btn = gr.Button("导出 PNG")
-                gif_btn = gr.Button("导出 GIF")
-                zip_btn = gr.Button("导出历史 ZIP")
-            with gr.Row():
-                png_file = gr.File(label="PNG 文件")
-                gif_file = gr.File(label="GIF 文件")
-                zip_file = gr.File(label="ZIP 文件")
-
+        back_main_btn.click(
+            fn=show_main, inputs=None, outputs=[main_page, settings_page]
+        )
         character.change(
             fn=on_character_change,
             inputs=[character, mode],
@@ -839,78 +2214,174 @@ def build_app(
                 lora_weight,
                 steps,
                 cfg,
+                builtin_assets,
             ],
         )
-        asset_refresh_btn.click(
-            fn=refresh_assets,
-            inputs=None,
-            outputs=[character_assets, model_assets, character],
+        open_loras_btn.click(
+            fn=open_loras_folder, inputs=None, outputs=[asset_message]
         )
-        package_install_btn.click(
-            fn=install_character,
-            inputs=[package_file, package_confirm],
-            outputs=[asset_message, character_assets, model_assets, character],
-        )
-        package_action_btn.click(
-            fn=package_action,
-            inputs=[package_action_choice, package_id],
-            outputs=[asset_message, character_assets, model_assets, character],
-        )
-        model_action_btn.click(
-            fn=model_action,
-            inputs=[model_action_choice, model_asset_id, model_file, model_confirm],
-            outputs=[asset_message, character_assets, model_assets, character],
+        open_checkpoints_btn.click(
+            fn=open_checkpoints_folder, inputs=None, outputs=[asset_message]
         )
         mode.change(
             fn=on_mode_change,
             inputs=[mode, character],
             outputs=[status],
         )
-        detect_btn.click(
-            fn=on_refresh_status,
-            inputs=[character, mode, comfy_box],
-            outputs=[status],
-        )
         environment_detect_btn.click(
+            fn=lambda: format_detect_status(phase="running", elapsed_s=0),
+            inputs=None,
+            outputs=[detect_status],
+            show_progress="hidden",
+        ).then(
             fn=detect_hardware,
-            inputs=[character, comfy_box],
-            outputs=[environment_system, environment_gpus, environment_runtimes, environment_assets, environment_recommendation, diagnostic_report, backend_choice, environment_action],
+            inputs=[character, mode],
+            outputs=detect_outputs,
+            show_progress="minimal",
+            show_progress_on=detect_status,
         )
-        backend_test_btn.click(
-            fn=test_hardware_backend,
-            inputs=[backend_choice, character],
-            outputs=[environment_action, diagnostic_report],
+        setup_cuda_btn.click(
+            fn=lambda: _open_setup_guide("pytorch_cuda"),
+            inputs=None,
+            outputs=[setup_action_msg],
         )
-        open_logs_btn.click(fn=open_log_directory, inputs=None, outputs=[environment_action])
+        setup_rocm_btn.click(
+            fn=lambda: _open_setup_guide("rocm"),
+            inputs=None,
+            outputs=[setup_action_msg],
+        )
+        setup_vulkan_btn.click(
+            fn=lambda: _open_setup_guide("vulkan"),
+            inputs=None,
+            outputs=[setup_action_msg],
+        )
+        setup_hf_btn.click(
+            fn=lambda: _open_setup_guide("huggingface"),
+            inputs=None,
+            outputs=[setup_action_msg],
+        )
+        export_report_btn.click(
+            fn=export_error_report, inputs=None, outputs=[setup_action_msg]
+        )
+        open_logs_btn.click(
+            fn=open_log_directory, inputs=None, outputs=[setup_action_msg]
+        )
         save_key_btn.click(fn=on_set_key, inputs=[api_key], outputs=[key_status])
         clear_key_btn.click(
             fn=on_clear_key, inputs=None, outputs=[api_key, key_status]
         )
-        catalog_btn.click(fn=on_catalog_info, inputs=None, outputs=[catalog_info])
         random_seed_btn.click(fn=on_random_seed, inputs=None, outputs=[seed])
-        generate_btn.click(
-            fn=on_generate,
-            inputs=[
-                character,
-                user_input,
-                emotion,
-                action,
-                seed,
-                aspect,
-                steps,
-                cfg,
-                lora_weight,
-                mode,
-                comfy_box,
-            ],
+        preview_prompt_inputs = [
+            character,
+            user_input,
+            emotion,
+            action,
+            seed,
+            aspect,
+            steps,
+            cfg,
+            lora_weight,
+        ]
+        preview_prompt_btn.click(
+            fn=on_preview_prompt,
+            inputs=preview_prompt_inputs,
             outputs=[
-                preview,
+                final_positive,
+                final_negative,
+                prompt_status,
+                preview_meta,
+                prompt_preview_state,
+                prompt_preview_snapshot,
                 message,
-                status,
-                prompt_box,
-                last_image_state,
             ],
+            api_name="preview_prompt",
         )
+        # 生成时仅更新图片/状态/历史；Final Prompt 与参数控件只作 inputs，不进 outputs，
+        # 避免 Gradio 对其显示 loading。按钮临时禁用防重复提交。
+        generate_inputs = [
+            character,
+            user_input,
+            emotion,
+            action,
+            seed,
+            aspect,
+            steps,
+            cfg,
+            lora_weight,
+            mode,
+            final_positive,
+            final_negative,
+            prompt_preview_state,
+            prompt_preview_snapshot,
+            last_image_state,
+        ]
+        generate_outputs = [
+            preview,
+            message,
+            last_image_state,
+            history_gallery,
+        ]
+
+        def _generate_btn_busy():
+            return gr.update(
+                interactive=False,
+                value=generate_btn_busy_label,
+            )
+
+        def _generate_btn_idle():
+            return gr.update(
+                interactive=not demo_only,
+                value=generate_btn_idle_label,
+            )
+
+        generate_click = generate_btn.click(
+            fn=_generate_btn_busy,
+            inputs=None,
+            outputs=[generate_btn],
+            show_progress="hidden",
+        ).then(
+            fn=on_generate,
+            inputs=generate_inputs,
+            outputs=generate_outputs,
+            api_name="generate",
+            show_progress="minimal",
+            show_progress_on=message,
+            concurrency_limit=1,
+        )
+        generate_click.then(
+            fn=_generate_btn_idle,
+            inputs=None,
+            outputs=[generate_btn],
+            show_progress="hidden",
+        )
+        generate_click.failure(
+            fn=_generate_btn_idle,
+            inputs=None,
+            outputs=[generate_btn],
+            show_progress="hidden",
+        )
+        stale_inputs = [
+            *preview_prompt_inputs,
+            prompt_preview_state,
+            prompt_preview_snapshot,
+        ]
+        stale_outputs = [prompt_preview_state, prompt_status]
+        for control in (
+            character,
+            user_input,
+            emotion,
+            action,
+            seed,
+            aspect,
+            steps,
+            cfg,
+            lora_weight,
+        ):
+            control.change(
+                fn=on_preview_inputs_changed,
+                inputs=stale_inputs,
+                outputs=stale_outputs,
+            )
         overlay_btn.click(
             fn=on_preview_overlay,
             inputs=[
@@ -937,7 +2408,8 @@ def build_app(
                 font_size,
                 text_margin,
             ],
-            outputs=[png_file, gif_file, zip_file, export_msg],
+            outputs=[export_file, export_msg],
+            api_name="export_png",
         )
         gif_btn.click(
             fn=lambda *args: on_export("gif", *args),
@@ -952,7 +2424,7 @@ def build_app(
                 font_size,
                 text_margin,
             ],
-            outputs=[png_file, gif_file, zip_file, export_msg],
+            outputs=[export_file, export_msg],
         )
         zip_btn.click(
             fn=lambda *args: on_export("zip", *args),
@@ -967,8 +2439,48 @@ def build_app(
                 font_size,
                 text_margin,
             ],
-            outputs=[png_file, gif_file, zip_file, export_msg],
+            outputs=[export_file, export_msg],
         )
+
+        demo._dorofill_css = UI_CSS
+        demo._dorofill_favicon = str(favicon) if favicon.is_file() else None
+        demo._dorofill_theme = theme
+        # 测试用：生成事件 outputs 白名单 / 禁止回写的可见控件标签
+        demo._dorofill_generate_output_labels = (  # type: ignore[attr-defined]
+            "预览",
+            "状态",
+        )
+        demo._dorofill_generate_forbidden_output_labels = (  # type: ignore[attr-defined]
+            "Final Positive Prompt",
+            "Final Negative Prompt",
+            "Prompt 状态",
+            "预览元数据",
+            "当前角色",
+        )
+
+        def release_local_runtime() -> dict[str, int | str] | None:
+            payload = strip_comfy_fields_for_save(
+                {
+                    "local_engine": service.local_engine.value,
+                }
+            )
+            try:
+                demo_settings_path.write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                LOGGER.warning(
+                    "runtime_settings save on release skipped: %s",
+                    type(exc).__name__,
+                )
+            return service.release_local()
+
+        demo._dorofill_release_local = release_local_runtime
+        demo._dorofill_settings_path = demo_settings_path  # type: ignore[attr-defined]
+        unload = getattr(demo, "unload", None)
+        if callable(unload):
+            unload(release_local_runtime)
 
     return demo
 
@@ -988,7 +2500,6 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     parser.add_argument("--diagnostic", action="store_true", help="打印路径与资产诊断后退出")
-    parser.add_argument("--comfy-url", default=DEFAULT_COMFY_URL, help="ComfyUI 地址")
     parser.add_argument(
         "--mock",
         action="store_true",
@@ -997,7 +2508,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--mock-force",
         action="store_true",
-        help="强制 mock，不调用 ComfyUI / 云 API",
+        help="强制 mock，不调用本地 Diffusers / 云 API",
     )
     parser.add_argument(
         "--demo-only",
@@ -1063,7 +2574,6 @@ def main(argv: list[str] | None = None) -> None:
 
     demo = build_app(
         characters_root=characters,
-        comfy_url=args.comfy_url,
         mock=bool(args.mock or args.mock_force),
         mock_force=bool(args.mock_force),
         demo_only=bool(args.demo_only),
@@ -1075,12 +2585,25 @@ def main(argv: list[str] | None = None) -> None:
         resource_root=resource_root,
     )
     demo.queue(default_concurrency_limit=1)
-    demo.launch(
-        server_name=args.host,
-        server_port=args.port,
-        share=args.share,
-        inbrowser=not args.no_browser,
-    )
+    # Gradio launch 会对本机 startup-events 做 httpx 探测；系统代理会把它打歪导致 RemoteProtocolError
+    bypass = "127.0.0.1,localhost"
+    for name in ("NO_PROXY", "no_proxy"):
+        current = os.environ.get(name, "")
+        values = [value.strip() for value in current.split(",") if value.strip()]
+        for value in bypass.split(","):
+            if value not in values:
+                values.append(value)
+        os.environ[name] = ",".join(values)
+    launch_kwargs = {
+        "server_name": args.host,
+        "server_port": args.port,
+        "share": args.share,
+        "inbrowser": not args.no_browser,
+        "css": getattr(demo, "_dorofill_css", None),
+        "favicon_path": getattr(demo, "_dorofill_favicon", None),
+        "theme": getattr(demo, "_dorofill_theme", None),
+    }
+    demo.launch(**{k: v for k, v in launch_kwargs.items() if v is not None})
 
 
 if __name__ == "__main__":

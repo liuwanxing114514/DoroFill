@@ -179,6 +179,26 @@ class LocalHistoryStore:
         )
         return path
 
+    def list_recent_images(self, *, limit: int = 8) -> list[Image.Image]:
+        """Return newest PNG previews from this session for the history strip."""
+        pngs = sorted(
+            (
+                path
+                for path in self.session_dir.iterdir()
+                if path.is_file() and path.suffix.lower() == ".png"
+            ),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+        images: list[Image.Image] = []
+        for path in pngs[: max(0, limit)]:
+            try:
+                with Image.open(path) as handle:
+                    images.append(handle.convert("RGB").copy())
+            except OSError:
+                continue
+        return images
+
     def export_zip(
         self,
         *,

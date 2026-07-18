@@ -1,6 +1,7 @@
 """后端路由：自动 / 本地 / 云；不静默失败。
 
 AUTO 短路：本地可用则不再探测云，避免多余网络检查。
+LOCAL = Diffusers only；AUTO = Diffusers → Cloud；无 Comfy fallback。
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ class RouteDecision:
 
 
 class BackendRouter:
-    """优先级（AUTO）：可用本地 → 已配置且支持当前角色的云 → 配置向导。"""
+    """优先级（AUTO）：可用本地 Diffusers → 已配置云 → 配置向导。"""
 
     def __init__(
         self,
@@ -73,14 +74,10 @@ class BackendRouter:
             return RouteDecision(
                 backend=self.local,
                 mode=mode,
-                reason="用户选择本地生成且本地就绪",
+                reason="用户选择本地生成且 Diffusers 就绪",
                 local_support=local_sup,
             )
-        steps = local_sup.setup_steps or (
-            "启动 ComfyUI 并确认地址",
-            "安装角色所需 checkpoint / LoRA / 工作流",
-            "或改用「云 API」并配置 Key",
-        )
+        steps = local_sup.setup_steps or self._default_local_setup_steps()
         return RouteDecision(
             backend=None,
             mode=mode,
@@ -130,7 +127,7 @@ class BackendRouter:
             return RouteDecision(
                 backend=self.local,
                 mode=mode,
-                reason="自动：本地后端可用",
+                reason="自动：本地 Diffusers 可用",
                 local_support=local_sup,
             )
 
@@ -141,7 +138,7 @@ class BackendRouter:
                 return RouteDecision(
                     backend=self.cloud,
                     mode=mode,
-                    reason="自动：本地不可用，改用已配置云后端",
+                    reason="自动：本地 Diffusers 不可用，改用已配置云后端",
                     local_support=local_sup,
                     cloud_support=cloud_sup,
                 )
@@ -153,10 +150,7 @@ class BackendRouter:
             steps.append("--- 或配置云 API ---")
             steps.extend(cloud_sup.setup_steps)
         if not steps:
-            steps = [
-                "启动本地 ComfyUI 并安装模型",
-                "或在运行时设置中填写云 API Key，并配置角色 cloud.lora_reference",
-            ]
+            steps.extend(self._default_auto_setup_steps())
         cloud_part = f"；云={cloud_sup.summary()}" if cloud_sup is not None else ""
         return RouteDecision(
             backend=None,
@@ -169,3 +163,16 @@ class BackendRouter:
             cloud_support=cloud_sup,
             setup_steps=tuple(steps),
         )
+
+    def _default_local_setup_steps(self) -> tuple[str, ...]:
+        return (
+            "确认 Diffusers checkpoint 与 config_dir 已配置且文件存在",
+            "确认角色包 model.lora_path 指向有效 LoRA",
+            "或改用「云 API」并配置 Key",
+        )
+
+    def _default_auto_setup_steps(self) -> list[str]:
+        return [
+            "确认 Diffusers checkpoint / config_dir / 角色 LoRA 就绪",
+            "或在运行时设置中填写云 API Key，并配置角色 cloud.lora_reference",
+        ]

@@ -1,4 +1,4 @@
-"""生成请求、比例预设与单并发生成服务（本地 / 云路由）。"""
+"""生成请求、比例预设与单并发生成服务（本地 Diffusers / 云路由）。"""
 
 from __future__ import annotations
 
@@ -7,20 +7,22 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
 from dorofill.backends.base import TASK_TEXT_TO_IMAGE, BackendGenerateRequest
 from dorofill.backends.huggingface import HuggingFaceInferenceBackend
-from dorofill.backends.local_comfy import LocalComfyBackend
-from dorofill.comfyui.capability import CapabilityChecker, CapabilityReport
-from dorofill.comfyui.client import ComfyUIClient, ComfyUIError
+from dorofill.backends.local_diffusers import LocalDiffusersBackend
 from dorofill.credentials import SessionCredentialStore
 from dorofill.errors import SetupRequired
+from dorofill.inference.diffusers_lora import DiffusersPaths
 from dorofill.models import CharacterPackage
 from dorofill.prompt import BuiltPrompt, PromptBuilder
 from dorofill.registry import CharacterRegistry
-from dorofill.runtime.detect import EnvironmentProbe, EnvironmentReport
+from dorofill.runtime.detect import EnvironmentProbe, EnvironmentReport, unconfigured_diffusers_paths
+from dorofill.runtime.local_capability import CapabilityReport, LocalCapabilityChecker
+from dorofill.runtime.local_engine import LocalEngine
 from dorofill.runtime.modes import RuntimeMode
 from dorofill.runtime.router import BackendRouter, RouteDecision
 
@@ -49,6 +51,7 @@ class GenerateRequest:
     width: int | None = None
     height: int | None = None
     mode: RuntimeMode = RuntimeMode.AUTO
+    prompt_override: BuiltPrompt | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,56 +72,204 @@ class GenerateResult:
         return self.error is None and self.image is not None
 
 
+def validate_diffusers_paths(paths: DiffusersPaths) -> DiffusersPaths:
+    """Validate checkpoint + config_dir before constructing a Diffusers backend."""
+    checkpoint = Path(paths.checkpoint)
+    config_dir = Path(paths.config_dir)
+    if not checkpoint.is_file():
+        raise FileNotFoundError(
+            f"Diffusers checkpoint not found: {checkpoint}"
+        )
+    index = config_dir / "model_index.json"
+    if not index.is_file():
+        raise FileNotFoundError(
+            f"Diffusers config_dir missing model_index.json: {config_dir}"
+        )
+    return DiffusersPaths(checkpoint=checkpoint, config_dir=config_dir)
+
+
+def _paths_equal(a: DiffusersPaths | None, b: DiffusersPaths | None) -> bool:
+    if a is None or b is None:
+        return a is b
+    return (
+        Path(a.checkpoint).resolve() == Path(b.checkpoint).resolve()
+        and Path(a.config_dir).resolve() == Path(b.config_dir).resolve()
+    )
+
+
+def _call_release(backend: Any) -> dict[str, int | str] | None:
+    release_fn = getattr(backend, "release", None)
+    if callable(release_fn):
+        result = release_fn()
+        if isinstance(result, dict):
+            return result
+        return {}
+    return None
+
+
+def _build_local_backend(
+    paths: DiffusersPaths | None,
+    *,
+    session: Any | None,
+    allow_unconfigured: bool,
+) -> tuple[LocalDiffusersBackend, DiffusersPaths | None]:
+    if paths is None:
+        if not allow_unconfigured:
+            raise ValueError("diffusers_paths is required")
+        placeholder = unconfigured_diffusers_paths()
+        return (
+            LocalDiffusersBackend(
+                placeholder,
+                session=session,
+                require_cuda=False,
+            ),
+            None,
+        )
+    # Boot may inject paths that are not yet on disk (UI shows missing assets).
+    try:
+        validated = validate_diffusers_paths(paths)
+    except FileNotFoundError:
+        if not allow_unconfigured:
+            raise
+        return (
+            LocalDiffusersBackend(
+                DiffusersPaths(
+                    checkpoint=Path(paths.checkpoint),
+                    config_dir=Path(paths.config_dir),
+                ),
+                session=session,
+                require_cuda=session is None,
+            ),
+            DiffusersPaths(
+                checkpoint=Path(paths.checkpoint),
+                config_dir=Path(paths.config_dir),
+            ),
+        )
+    return (
+        LocalDiffusersBackend(
+            validated,
+            session=session,
+            require_cuda=session is None,
+        ),
+        validated,
+    )
+
+
 class GenerationService:
-    """角色无关的文生图服务：并发=1；本地优先 + BYOK 云兜底。"""
+    """角色无关的文生图服务：并发=1；本地 Diffusers + BYOK 云兜底。
+
+    ``RuntimeMode`` 控制本地/云路由偏好。
+    LOCAL = Diffusers only；AUTO = Diffusers → Cloud；无 Comfy fallback。
+    """
 
     def __init__(
         self,
         registry: CharacterRegistry,
-        client: ComfyUIClient,
         *,
-        workflow_root: Path,
         credentials: SessionCredentialStore | None = None,
         mock: bool = False,
         mock_force: bool = False,
         default_mode: RuntimeMode = RuntimeMode.AUTO,
         cloud_transport: Callable[..., bytes] | None = None,
+        local_engine: LocalEngine | str = LocalEngine.DIFFUSERS,
+        diffusers_paths: DiffusersPaths | None = None,
+        diffusers_session: Any | None = None,
+        # Deprecated kwargs accepted then ignored (M2.6 migration).
+        client: Any = None,
+        workflow_root: Path | str | None = None,
+        comfy_url: str | None = None,
     ) -> None:
+        if client is not None or workflow_root is not None or comfy_url is not None:
+            LOGGER.warning(
+                "config migration (M2.6): ignoring deprecated Comfy construct "
+                "args (client/workflow_root/comfy_url)"
+            )
         self.registry = registry
-        self.client = client
-        self.workflow_root = Path(workflow_root)
         self.credentials = credentials or SessionCredentialStore()
         self.mock = mock
         self.mock_force = mock_force
         self.default_mode = default_mode
-        self.checker = CapabilityChecker(client, self.workflow_root)
-        self.probe = EnvironmentProbe(client, self.checker)
-        self.local_backend = LocalComfyBackend(client, self.checker)
+        self._diffusers_session = diffusers_session
+        self._lock = threading.Lock()
+        self._mode = default_mode
+
+        # Migrate deprecated engine values; slot is always Diffusers.
+        self._local_engine = LocalEngine.parse(local_engine)
+
+        backend, stored_paths = _build_local_backend(
+            diffusers_paths,
+            session=diffusers_session,
+            allow_unconfigured=True,
+        )
+        self._diffusers_paths = stored_paths
+        self.local_backend: Any = backend
+        self.checker = LocalCapabilityChecker(paths=self._diffusers_paths)
+        self.probe = EnvironmentProbe(
+            self.checker, local_engine=self._local_engine.value
+        )
         self.cloud_backend = HuggingFaceInferenceBackend(
             get_api_key=lambda: self.credentials.get("huggingface"),
             transport=cloud_transport,
         )
         self.router = BackendRouter(self.local_backend, self.cloud_backend)
-        self._lock = threading.Lock()
-        self._mode = default_mode
 
     @property
     def mode(self) -> RuntimeMode:
         return self._mode
 
+    @property
+    def local_engine(self) -> LocalEngine:
+        return self._local_engine
+
+    @property
+    def diffusers_paths(self) -> DiffusersPaths | None:
+        return self._diffusers_paths
+
     def set_mode(self, mode: RuntimeMode) -> None:
         self._mode = mode
 
-    def set_comfy_url(self, url: str) -> None:
-        self.client.base_url = url.rstrip("/")
-        self.client.clear_model_cache()
+    def set_diffusers_paths(
+        self,
+        paths: DiffusersPaths | None,
+        *,
+        diffusers_session: Any | None = None,
+    ) -> None:
+        """Replace local Diffusers paths (transactional)."""
+        with self._lock:
+            self._set_diffusers_paths_unlocked(
+                paths, diffusers_session=diffusers_session
+            )
+
+    def set_local_engine(
+        self,
+        engine: LocalEngine | str,
+        *,
+        paths: DiffusersPaths | None = None,
+        diffusers_session: Any | None = None,
+    ) -> None:
+        """Compatibility shim: only Diffusers is accepted (comfy migrates)."""
+        target = LocalEngine.parse(engine)
+        if target is not LocalEngine.DIFFUSERS:
+            raise ValueError(f"unsupported local engine: {target!r}")
+        with self._lock:
+            self._local_engine = LocalEngine.DIFFUSERS
+            if paths is not None or diffusers_session is not None:
+                self._set_diffusers_paths_unlocked(
+                    paths if paths is not None else self._diffusers_paths,
+                    diffusers_session=diffusers_session,
+                )
+
+    def release_local(self) -> dict[str, int | str] | None:
+        """释放当前进程内 Diffusers 资源；不改变 ``local_engine``。幂等。"""
+        with self._lock:
+            return _call_release(self.local_backend)
 
     def check(self, character_id: str) -> CapabilityReport:
         character = self.registry.get(character_id)
         return self.checker.check_character(
             character,
             require_lora_file=not self.mock_force,
-            skip_network=self.mock_force,
+            skip_network=True,
         )
 
     def probe_environment(
@@ -127,9 +278,7 @@ class GenerationService:
         character = (
             self.registry.get(character_id) if character_id else None
         )
-        return self.probe.probe(
-            character, skip_network=self.mock_force
-        )
+        return self.probe.probe(character, skip_network=True)
 
     def route(
         self, character_id: str, *, mode: RuntimeMode | None = None
@@ -163,9 +312,47 @@ class GenerationService:
         with self._lock:
             return self._generate_unlocked(request)
 
+    def _set_diffusers_paths_unlocked(
+        self,
+        paths: DiffusersPaths | None,
+        *,
+        diffusers_session: Any | None,
+    ) -> None:
+        if paths is not None and _paths_equal(self._diffusers_paths, paths):
+            if diffusers_session is not None:
+                self._diffusers_session = diffusers_session
+            return
+
+        session = (
+            diffusers_session
+            if diffusers_session is not None
+            else self._diffusers_session
+        )
+        new_local, stored = _build_local_backend(
+            paths,
+            session=session,
+            allow_unconfigured=paths is None,
+        )
+        old = self.local_backend
+        _call_release(old)
+        self.local_backend = new_local
+        self._diffusers_paths = stored
+        if diffusers_session is not None:
+            self._diffusers_session = diffusers_session
+        self.checker = LocalCapabilityChecker(paths=self._diffusers_paths)
+        self.probe = EnvironmentProbe(
+            self.checker, local_engine=self._local_engine.value
+        )
+        self.router = BackendRouter(self.local_backend, self.cloud_backend)
+
     def _generate_unlocked(self, request: GenerateRequest) -> GenerateResult:
         character = self.registry.get(request.character_id)
-        built = self.build_prompt(request)
+        # 有预览快照时严格使用 override，禁止隐式重新拼装 PromptBuilder。
+        built = (
+            request.prompt_override
+            if request.prompt_override is not None
+            else self.build_prompt(request)
+        )
         width, height = self.resolve_size(request, character)
         steps = (
             request.steps
@@ -193,8 +380,6 @@ class GenerationService:
         decision = self.router.select(
             character, TASK_TEXT_TO_IMAGE, mode=mode
         )
-        # 不在此处再跑一遍能力检查：route/supports 与后端 generate 已覆盖；
-        # 仅在需配置失败时从 decision 带出指引即可。
         capability: CapabilityReport | None = None
 
         if decision.needs_setup:
@@ -247,8 +432,7 @@ class GenerationService:
                 error=None,
                 route_reason=decision.reason,
             )
-        except (ComfyUIError, SetupRequired, RuntimeError, OSError) as exc:
-            # 异常信息禁止携带 Key；HF 适配器已处理
+        except (SetupRequired, RuntimeError, OSError, ValueError) as exc:
             msg = str(exc)
             if self.mock:
                 return self._mock_result(

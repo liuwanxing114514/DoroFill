@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ROCm 安装说明书 — DoroFill</title>
+  <link rel="stylesheet" href="_style.css" />
+</head>
+<body>
+<main>
+  <h1>ROCm 安装说明书</h1>
+  <p class="sub">仅在检测到 AMD GPU 时需要。Windows 上 ROCm 设备覆盖有限，请按官方清单核对你的显卡。</p>
+
+  <p class="req"><strong>硬件要求</strong>：AMD GPU；Windows 下可用机型以 AMD 官方文档为准（并非所有 Radeon 都支持）。</p>
+
+  <h2>1. 查阅官方支持列表并安装</h2>
+  <p>请使用 AMD 官方 Windows 安装文档（含支持硬件与下载步骤），不要只打开总览首页：</p>
+  <p>
+    <a class="btn" href="https://rocm.docs.amd.com/projects/install-on-windows/en/latest/" target="_blank" rel="noopener">ROCm on Windows 官方安装指南</a>
+    <a class="btn secondary" href="https://www.amd.com/en/support" target="_blank" rel="noopener">AMD 驱动支持页</a>
+  </p>
+
+  <h2>2. 安装 PyTorch（ROCm / HIP，若文档要求）</h2>
+  <p>按 ROCm 文档中的 Python/PyTorch 章节安装；版本必须与文档指定的 ROCm 版本匹配。</p>
+  <p>
+    <a class="btn secondary" href="https://pytorch.org/get-started/locally/" target="_blank" rel="noopener">PyTorch 官方安装页（核对平台选项）</a>
+  </p>
+
+  <h2>3. 更省事的替代</h2>
+  <ul>
+    <li><strong>优先</strong>：安装 ROCm 版 PyTorch，供进程内 Diffusers 使用。</li>
+    <li>无可用本地后端时，可使用 Hugging Face Key（BYOK）或仅用加字/导出。</li>
+  </ul>
+
+  <div class="note">
+    DoroFill 不会把「检测到 AMD 卡」当成已验证可用。装好后请「重新检测」；失败时导出错误报告。
+  </div>
+
+  <p class="print-hint">提示：浏览器菜单「打印 → 另存为 PDF」可保存本说明书。</p>
+</main>
+</body>
+</html>
